@@ -1,0 +1,4 @@
+tests:
+  ecu.core:
+    platform_allow: native_sim
+    tags: ecu state engine

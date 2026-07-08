@@ -1,0 +1,72 @@
+#ifndef DEM_H
+#define DEM_H
+
+#include <zephyr/kernel.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+#define MAX_DTC_COUNT 20
+#define DEM_DEBOUNCE_THRESHOLD 5
+#define DEM_AGING_THRESHOLD    10
+
+/* Seuils DTC existants */
+#define ENGINE_RPM_THRESHOLD  6000
+#define ENGINE_TEMP_THRESHOLD 145.0f
+
+/* Nouveaux DTCs injectables */
+#define DTC_FUEL_PRESS    0x000190   /* P0190 — Fuel Pressure Sensor */
+#define DTC_VSS           0x000500   /* P0500 — Vehicle Speed Sensor */
+#define DTC_FUEL_LEVEL    0x000461   /* P0461 — Fuel Level Sensor */
+#define DTC_OIL_PRESS     0x000520   /* P0520 — Oil Pressure Sensor */
+
+#define DTC_STATUS_TEST_FAILED                      0x01
+#define DTC_STATUS_TEST_FAILED_THIS_OP_CYCLE        0x02
+#define DTC_STATUS_PENDING_DTC                      0x04
+#define DTC_STATUS_CONFIRMED_DTC                    0x08
+#define DTC_STATUS_TEST_NOT_COMPLETED_SINCE_LAST_CLEAR 0x10
+#define DTC_STATUS_TEST_FAILED_SINCE_LAST_CLEAR     0x20
+#define DTC_STATUS_TEST_NOT_COMPLETED_THIS_OP_CYCLE 0x40
+#define DTC_STATUS_WARNING_INDICATOR_REQUESTED      0x80
+
+// Alias backward compatibles
+#define DTC_STATUS_TEST_FAILED_PREV  DTC_STATUS_TEST_FAILED
+#define DTC_STATUS_PENDING           DTC_STATUS_PENDING_DTC
+#define DTC_STATUS_CONFIRMED         DTC_STATUS_CONFIRMED_DTC
+
+typedef struct {
+    uint32_t dtc_code;           // 24-bit (e.g. 0x021900)
+    uint8_t  ftb;                // Failure Type Byte (e.g. 0x11 = short to GND)
+    uint8_t  status_byte;        // ISO 14229 status byte (persisted)
+    uint8_t  counter;            // Per-cycle debounce counter (volatile)
+    uint8_t  pending_prev_cycle; // Was PENDING active at end of previous cycle? (persisted)
+    uint16_t occurrence_counter; // Total occurrences since last clear (persisted)
+    uint8_t  aging_counter;      // Consecutive clean cycles for healing (persisted)
+} dtc_entry_t;
+
+typedef struct {
+    uint32_t dtc_code;
+    uint8_t  ftb;
+    uint16_t ff_rpm;
+    float    ff_temp;
+    float    ff_speed;
+    float    ff_oil_pressure;
+    uint8_t  ff_fuel_level;
+    uint32_t ff_timestamp_cycles;
+    uint8_t  ff_throttle;
+    uint8_t  ff_brake;
+} ff_snapshot_t;
+
+void dem_init(void);
+void dem_start_new_cycle(void);
+bool dem_report_event(uint32_t code, uint8_t ftb, bool test_failed);
+void dem_clear_all(void);
+uint8_t dem_get_all(dtc_entry_t *dest, uint8_t max);
+bool dem_find_entry(uint32_t code, dtc_entry_t *out);
+
+uint8_t dem_get_freeze_frames(ff_snapshot_t *dest, uint8_t max);
+void dem_clear_freeze_frames(void);
+
+bool dem_remove_entry(uint32_t code);
+bool dem_set_status(uint32_t code, uint8_t status);
+
+#endif

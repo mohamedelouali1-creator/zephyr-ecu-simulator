@@ -1,0 +1,727 @@
+#include "uds_core.h"
+#include "../diag/dem.h"
+#include "../state/state_vector.h"
+#include <string.h>
+#include <zephyr/sys/printk.h>
+#include <zephyr/kernel.h>
+#ifdef CONFIG_REBOOT
+#include <zephyr/sys/reboot.h>
+#endif
+
+static uint8_t resp_buf[UDS_MAX_RESPONSE_SIZE];
+static uint16_t rsp_len;
+static uint32_t security_seed;
+static bool uds_initialized;
+
+/* S3Server timeout : 5 secondes (ISO 14229) */
+#define S3_SERVER_TIMEOUT_MS  5000
+
+static struct k_work_delayable s3_timeout_work;
+
+static void s3_timeout_handler(struct k_work *work)
+{
+    ARG_UNUSED(work);
+    uint8_t old_ses = ecu_state_get_uds_session();
+    if (old_ses != UDS_SESSION_DEFAULT) {
+        ecu_state_set_uds_session(UDS_SESSION_DEFAULT);
+        ecu_state_set_security_status(false);
+        printk("[UDS] S3Server timeout: session 0x%02X → DEFAULT, security locked\n", old_ses);
+    }
+}
+
+static void s3_start(void)
+{
+    k_work_reschedule(&s3_timeout_work, K_MSEC(S3_SERVER_TIMEOUT_MS));
+}
+
+static void s3_stop(void)
+{
+    k_work_cancel_delayable(&s3_timeout_work);
+}
+
+void uds_init(void)
+{
+    if (uds_initialized)
+        return;
+    k_work_init_delayable(&s3_timeout_work, s3_timeout_handler);
+    uds_initialized = true;
+}
+
+static void neg_rsp(uint8_t sid, uint8_t nrc)
+{
+    resp_buf[0] = 0x7F;
+    resp_buf[1] = sid;
+    resp_buf[2] = nrc;
+    rsp_len = 3;
+}
+
+static uint8_t count_dtcs_by_mask(uint8_t mask)
+{
+    dtc_entry_t entries[MAX_DTC_COUNT];
+    uint8_t n = dem_get_all(entries, MAX_DTC_COUNT);
+    uint8_t cnt = 0;
+    for (uint8_t i = 0; i < n; i++) {
+        if (entries[i].status_byte & mask)
+            cnt++;
+    }
+    return cnt;
+}
+
+static uint32_t float_to_be32(float f)
+{
+    uint32_t raw;
+    memcpy(&raw, &f, sizeof(raw));
+    return raw;
+}
+
+/* =================================================================
+ * 0x10 – DiagnosticSessionControl
+ * Request : 10 [subFunction]
+ * Response: 50 [subFunction]
+ * ================================================================ */
+static void handle_0x10(const uint8_t *data, uint16_t len)
+{
+    if (len < 1) { neg_rsp(UDS_SID_DIAGNOSTIC_SESSION_CONTROL, UDS_NRC_IMLOIF); return; }
+
+    uint8_t sub = data[0] & 0x7F;
+
+    switch (sub) {
+    case UDS_SESSION_DEFAULT:
+        ecu_state_set_uds_session(sub);
+        ecu_state_set_security_status(false);
+        s3_stop();
+        break;
+    case UDS_SESSION_PROGRAMMING:
+    case UDS_SESSION_EXTENDED:
+        ecu_state_set_uds_session(sub);
+        ecu_state_set_security_status(false);
+        s3_start();
+        break;
+    default:
+        neg_rsp(UDS_SID_DIAGNOSTIC_SESSION_CONTROL, UDS_NRC_SFNS);
+        return;
+    }
+
+    printk("[UDS] Session 0x%02X, security locked, S3 timer %s\n",
+           sub, (sub == UDS_SESSION_DEFAULT) ? "stopped" : "started (5s)");
+
+    rsp_len = 0;
+    resp_buf[rsp_len++] = UDS_SID_DIAGNOSTIC_SESSION_CONTROL + UDS_SID_RESPONSE_BASE;
+    resp_buf[rsp_len++] = sub;
+}
+
+/* =================================================================
+ * 0x11 – ECUReset
+ * Request : 11 [subFunction]
+ * Response: 51 [subFunction]
+ * Sub 0x01 → hardReset
+ * Sub 0x02 → keyOffOnReset
+ * ================================================================ */
+static void handle_0x11(const uint8_t *data, uint16_t len)
+{
+    if (len < 1) { neg_rsp(UDS_SID_ECU_RESET, UDS_NRC_IMLOIF); return; }
+
+    uint8_t sub = data[0] & 0x7F;
+
+    switch (sub) {
+    case 0x01:
+    case 0x02:
+        rsp_len = 0;
+        resp_buf[rsp_len++] = UDS_SID_ECU_RESET + UDS_SID_RESPONSE_BASE;
+        resp_buf[rsp_len++] = sub;
+        printk("[UDS] ECU reset (sub=0x%02X)\n", sub);
+#ifdef CONFIG_REBOOT
+        k_sleep(K_MSEC(10));
+        sys_reboot(0);
+#else
+        printk("[UDS] Reboot simulated (CONFIG_REBOOT not enabled)\n");
+#endif
+        break;
+    default:
+        neg_rsp(UDS_SID_ECU_RESET, UDS_NRC_SFNS);
+        break;
+    }
+}
+
+/* =================================================================
+ * 0x14 – ClearDiagnosticInformation
+ * Request : 14 [DTCGroup_3bytes]
+ * Response: 54 [DTCGroup_3bytes]
+ * ================================================================ */
+static void handle_0x14(const uint8_t *data, uint16_t len)
+{
+    if (len < 3) { neg_rsp(UDS_SID_CLEAR_DIAGNOSTIC_INFO, UDS_NRC_IMLOIF); return; }
+
+    uint32_t group = ((uint32_t)data[0] << 16) | ((uint32_t)data[1] << 8) | data[2];
+    if (group != 0xFFFFFF) {
+        neg_rsp(UDS_SID_CLEAR_DIAGNOSTIC_INFO, UDS_NRC_ROOR);
+        return;
+    }
+
+    dem_clear_all();
+
+    rsp_len = 0;
+    resp_buf[rsp_len++] = UDS_SID_CLEAR_DIAGNOSTIC_INFO + UDS_SID_RESPONSE_BASE;
+    resp_buf[rsp_len++] = data[0];
+    resp_buf[rsp_len++] = data[1];
+    resp_buf[rsp_len++] = data[2];
+}
+
+/* =================================================================
+ * 0x19 – ReadDTCInformation
+ * ================================================================ */
+
+static void handle_19_01(uint8_t mask)
+{
+    uint8_t cnt = count_dtcs_by_mask(mask);
+    rsp_len = 0;
+    resp_buf[rsp_len++] = UDS_SID_READ_DTC_INFO + UDS_SID_RESPONSE_BASE;
+    resp_buf[rsp_len++] = 0x01;
+    resp_buf[rsp_len++] = mask;
+    resp_buf[rsp_len++] = 0;
+    resp_buf[rsp_len++] = 0;
+    resp_buf[rsp_len++] = 0;
+    resp_buf[rsp_len++] = cnt;
+}
+
+static void handle_19_02(uint8_t mask)
+{
+    dtc_entry_t entries[MAX_DTC_COUNT];
+    uint8_t n = dem_get_all(entries, MAX_DTC_COUNT);
+
+    uint8_t idx[MAX_DTC_COUNT];
+    uint8_t match_cnt = 0;
+    for (uint8_t i = 0; i < n; i++) {
+        if (entries[i].status_byte & mask)
+            idx[match_cnt++] = i;
+    }
+
+    rsp_len = 0;
+    resp_buf[rsp_len++] = UDS_SID_READ_DTC_INFO + UDS_SID_RESPONSE_BASE;
+    resp_buf[rsp_len++] = 0x02;
+    resp_buf[rsp_len++] = mask;
+    resp_buf[rsp_len++] = match_cnt;
+
+    for (uint8_t i = 0; i < match_cnt; i++) {
+        uint32_t code = entries[idx[i]].dtc_code;
+        resp_buf[rsp_len++] = (uint8_t)(code >> 16);
+        resp_buf[rsp_len++] = (uint8_t)(code >> 8);
+        resp_buf[rsp_len++] = (uint8_t)(code);
+        resp_buf[rsp_len++] = entries[idx[i]].status_byte;
+    }
+}
+
+static void handle_19_0A(void)
+{
+    dtc_entry_t entries[MAX_DTC_COUNT];
+    uint8_t n = dem_get_all(entries, MAX_DTC_COUNT);
+
+    rsp_len = 0;
+    resp_buf[rsp_len++] = UDS_SID_READ_DTC_INFO + UDS_SID_RESPONSE_BASE;
+    resp_buf[rsp_len++] = 0x0A;
+    resp_buf[rsp_len++] = 0xFF;
+    resp_buf[rsp_len++] = 0;
+    resp_buf[rsp_len++] = 0;
+    resp_buf[rsp_len++] = 0;
+    resp_buf[rsp_len++] = n;
+
+    for (uint8_t i = 0; i < n; i++) {
+        uint32_t code = entries[i].dtc_code;
+        resp_buf[rsp_len++] = (uint8_t)(code >> 16);
+        resp_buf[rsp_len++] = (uint8_t)(code >> 8);
+        resp_buf[rsp_len++] = (uint8_t)(code);
+        resp_buf[rsp_len++] = entries[i].status_byte;
+    }
+}
+
+static void build_19_04_rsp(uint32_t dtc, uint8_t record_num, uint8_t status,
+                            uint16_t rpm, float temp, float speed,
+                            float oil, uint8_t fuel, uint8_t throttle, uint8_t brake)
+{
+    int16_t temp_int = (int16_t)(temp * 10.0f + 0.5f);
+    uint16_t speed_int = (uint16_t)(speed * 10.0f + 0.5f);
+    uint32_t oil_be = float_to_be32(oil);
+
+    rsp_len = 0;
+    resp_buf[rsp_len++] = UDS_SID_READ_DTC_INFO + UDS_SID_RESPONSE_BASE;
+    resp_buf[rsp_len++] = (uint8_t)(dtc >> 16);
+    resp_buf[rsp_len++] = (uint8_t)(dtc >> 8);
+    resp_buf[rsp_len++] = (uint8_t)(dtc);
+    resp_buf[rsp_len++] = record_num;
+    resp_buf[rsp_len++] = status;
+    resp_buf[rsp_len++] = (uint8_t)(rpm >> 8);
+    resp_buf[rsp_len++] = (uint8_t)(rpm);
+    resp_buf[rsp_len++] = (uint8_t)(temp_int >> 8);
+    resp_buf[rsp_len++] = (uint8_t)(temp_int);
+    resp_buf[rsp_len++] = (uint8_t)(speed_int >> 8);
+    resp_buf[rsp_len++] = (uint8_t)(speed_int);
+    resp_buf[rsp_len++] = (uint8_t)(oil_be >> 24);
+    resp_buf[rsp_len++] = (uint8_t)(oil_be >> 16);
+    resp_buf[rsp_len++] = (uint8_t)(oil_be >> 8);
+    resp_buf[rsp_len++] = (uint8_t)(oil_be);
+    resp_buf[rsp_len++] = fuel;
+    resp_buf[rsp_len++] = throttle;
+    resp_buf[rsp_len++] = brake;
+}
+
+static void handle_19_04(uint32_t dtc, uint8_t record_num)
+{
+    if (record_num != 1) {
+        neg_rsp(UDS_SID_READ_DTC_INFO, UDS_NRC_ROOR);
+        return;
+    }
+
+    ff_snapshot_t snapshots[MAX_DTC_COUNT];
+    uint8_t n = dem_get_freeze_frames(snapshots, MAX_DTC_COUNT);
+
+    ff_snapshot_t *found = NULL;
+    for (uint8_t i = 0; i < n; i++) {
+        if (snapshots[i].dtc_code == dtc) {
+            found = &snapshots[i];
+            break;
+        }
+    }
+
+    dtc_entry_t entry_buf;
+    bool entry_exists = dem_find_entry(dtc, &entry_buf);
+    uint8_t status = entry_exists ? entry_buf.status_byte : 0;
+
+    if (found) {
+        build_19_04_rsp(dtc, record_num, status,
+                        found->ff_rpm, found->ff_temp, found->ff_speed,
+                        found->ff_oil_pressure, found->ff_fuel_level,
+                        found->ff_throttle, found->ff_brake);
+        return;
+    }
+
+    if (!entry_exists) {
+        neg_rsp(UDS_SID_READ_DTC_INFO, UDS_NRC_CNC);
+        return;
+    }
+
+    build_19_04_rsp(dtc, record_num, status,
+                    ecu_state_get_rpm(),
+                    ecu_state_get_temp(),
+                    ecu_state_get_speed(),
+                    ecu_state_get_oil_pressure(),
+                    ecu_state_get_fuel_level(),
+                    ecu_state_get_throttle_pedal(),
+                    ecu_state_get_brake_pedal());
+}
+
+static void handle_19_50(const uint8_t *data, uint16_t len)
+{
+    if (len < 4) { neg_rsp(UDS_SID_READ_DTC_INFO, UDS_NRC_IMLOIF); return; }
+    uint32_t dtc = ((uint32_t)data[1] << 16) | ((uint32_t)data[2] << 8) | data[3];
+    if (!dem_remove_entry(dtc)) {
+        neg_rsp(UDS_SID_READ_DTC_INFO, UDS_NRC_CNC);
+        return;
+    }
+    rsp_len = 0;
+    resp_buf[rsp_len++] = UDS_SID_READ_DTC_INFO + UDS_SID_RESPONSE_BASE;
+    resp_buf[rsp_len++] = 0x50;
+    resp_buf[rsp_len++] = data[1];
+    resp_buf[rsp_len++] = data[2];
+    resp_buf[rsp_len++] = data[3];
+}
+
+static void handle_19_51(const uint8_t *data, uint16_t len)
+{
+    if (len < 5) { neg_rsp(UDS_SID_READ_DTC_INFO, UDS_NRC_IMLOIF); return; }
+    uint32_t dtc = ((uint32_t)data[1] << 16) | ((uint32_t)data[2] << 8) | data[3];
+    if (!dem_set_status(dtc, data[4])) {
+        neg_rsp(UDS_SID_READ_DTC_INFO, UDS_NRC_CNC);
+        return;
+    }
+    rsp_len = 0;
+    resp_buf[rsp_len++] = UDS_SID_READ_DTC_INFO + UDS_SID_RESPONSE_BASE;
+    resp_buf[rsp_len++] = 0x51;
+    resp_buf[rsp_len++] = data[1];
+    resp_buf[rsp_len++] = data[2];
+    resp_buf[rsp_len++] = data[3];
+    resp_buf[rsp_len++] = data[4];
+}
+
+static void handle_0x19(const uint8_t *data, uint16_t len)
+{
+    if (len < 1) { neg_rsp(UDS_SID_READ_DTC_INFO, UDS_NRC_IMLOIF); return; }
+
+    uint8_t sub = data[0] & 0x7F;
+
+    switch (sub) {
+    case UDS_19_SUB_REPORT_NUMBER_BY_MASK:
+        handle_19_01(data[1]);
+        break;
+    case UDS_19_SUB_REPORT_DTC_BY_MASK:
+        handle_19_02(data[1]);
+        break;
+    case UDS_19_SUB_REPORT_SNAPSHOT_BY_DTC: {
+        if (len < 5) { neg_rsp(UDS_SID_READ_DTC_INFO, UDS_NRC_IMLOIF); return; }
+        uint32_t dtc = ((uint32_t)data[1] << 16) | ((uint32_t)data[2] << 8) | data[3];
+        handle_19_04(dtc, data[4]);
+        break;
+    }
+    case UDS_19_SUB_REPORT_SUPPORTED_DTC:
+        handle_19_0A();
+        break;
+    case UDS_19_SUB_DELETE_DTC:
+        handle_19_50(data, len);
+        break;
+    case UDS_19_SUB_SET_DTC_STATUS:
+        handle_19_51(data, len);
+        break;
+    default:
+        neg_rsp(UDS_SID_READ_DTC_INFO, UDS_NRC_SFNS);
+        break;
+    }
+}
+
+/* =================================================================
+ * 0x22 – ReadDataByIdentifier
+ * Request : 22 [DID_hi] [DID_lo]
+ * Response: 62 [DID_hi] [DID_lo] [data...]
+ * ================================================================ */
+static void handle_0x22(const uint8_t *data, uint16_t len)
+{
+    if (len < 2) { neg_rsp(UDS_SID_READ_DATA_BY_IDENTIFIER, UDS_NRC_IMLOIF); return; }
+
+    uint16_t did = ((uint16_t)data[0] << 8) | data[1];
+
+    rsp_len = 0;
+    resp_buf[rsp_len++] = UDS_SID_READ_DATA_BY_IDENTIFIER + UDS_SID_RESPONSE_BASE;
+    resp_buf[rsp_len++] = data[0];
+    resp_buf[rsp_len++] = data[1];
+
+    switch (did) {
+    case DID_ENGINE_RPM: {
+        uint16_t rpm = ecu_state_get_rpm();
+        resp_buf[rsp_len++] = (uint8_t)(rpm >> 8);
+        resp_buf[rsp_len++] = (uint8_t)(rpm);
+        break;
+    }
+    case DID_COOLANT_TEMP: {
+        float temp = ecu_state_get_temp();
+        uint32_t be = float_to_be32(temp);
+        resp_buf[rsp_len++] = (uint8_t)(be >> 24);
+        resp_buf[rsp_len++] = (uint8_t)(be >> 16);
+        resp_buf[rsp_len++] = (uint8_t)(be >> 8);
+        resp_buf[rsp_len++] = (uint8_t)(be);
+        break;
+    }
+    case DID_VEHICLE_SPEED: {
+        float speed = ecu_state_get_speed();
+        uint32_t be = float_to_be32(speed);
+        resp_buf[rsp_len++] = (uint8_t)(be >> 24);
+        resp_buf[rsp_len++] = (uint8_t)(be >> 16);
+        resp_buf[rsp_len++] = (uint8_t)(be >> 8);
+        resp_buf[rsp_len++] = (uint8_t)(be);
+        break;
+    }
+    case DID_OIL_PRESSURE: {
+        float oil = ecu_state_get_oil_pressure();
+        uint32_t be = float_to_be32(oil);
+        resp_buf[rsp_len++] = (uint8_t)(be >> 24);
+        resp_buf[rsp_len++] = (uint8_t)(be >> 16);
+        resp_buf[rsp_len++] = (uint8_t)(be >> 8);
+        resp_buf[rsp_len++] = (uint8_t)(be);
+        break;
+    }
+    case DID_FUEL_LEVEL: {
+        uint8_t fuel = ecu_state_get_fuel_level();
+        resp_buf[rsp_len++] = fuel;
+        break;
+    }
+    case DID_GEAR: {
+        uint8_t gear = ecu_state_get_gear();
+        resp_buf[rsp_len++] = gear;
+        break;
+    }
+    case DID_VIN: {
+        const char *vin = ecu_state_get_vin();
+        for (uint8_t i = 0; i < VIN_LEN; i++)
+            resp_buf[rsp_len++] = (uint8_t)vin[i];
+        break;
+    }
+    case DID_MAC: {
+        const uint8_t *mac = ecu_state_get_mac();
+        for (uint8_t i = 0; i < 6; i++)
+            resp_buf[rsp_len++] = mac[i];
+        break;
+    }
+    case DID_DRIVE_MODE: {
+        resp_buf[rsp_len++] = (uint8_t)ecu_state_get_drive_mode();
+        break;
+    }
+    case DID_UDS_SESSION: {
+        resp_buf[rsp_len++] = ecu_state_get_uds_session();
+        break;
+    }
+    case DID_SECURITY_STATUS: {
+        resp_buf[rsp_len++] = ecu_state_get_security_status() ? 1 : 0;
+        break;
+    }
+    default:
+        rsp_len = 0;
+        neg_rsp(UDS_SID_READ_DATA_BY_IDENTIFIER, UDS_NRC_ROOR);
+        break;
+    }
+}
+
+/* =================================================================
+ * 0x27 – SecurityAccess
+ * Request : 27 [subFunction] [data...]
+ * Response: 67 [subFunction] [seed...]
+ * Sub 0x01 → requestSeed  (ECU returns 4-byte seed)
+ * Sub 0x02 → sendKey      (tool sends key = ~seed)
+ * ================================================================ */
+static void handle_0x27(const uint8_t *data, uint16_t len)
+{
+    if (len < 1) { neg_rsp(UDS_SID_SECURITY_ACCESS, UDS_NRC_IMLOIF); return; }
+
+    uint8_t sub = data[0] & 0x7F;
+
+    switch (sub) {
+    case UDS_27_SUB_REQUEST_SEED: {
+        security_seed = ((uint32_t)k_cycle_get_32() & 0x7FFFFFFF) | 0x80000000;
+        rsp_len = 0;
+        resp_buf[rsp_len++] = UDS_SID_SECURITY_ACCESS + UDS_SID_RESPONSE_BASE;
+        resp_buf[rsp_len++] = 0x01;
+        resp_buf[rsp_len++] = (uint8_t)(security_seed >> 24);
+        resp_buf[rsp_len++] = (uint8_t)(security_seed >> 16);
+        resp_buf[rsp_len++] = (uint8_t)(security_seed >> 8);
+        resp_buf[rsp_len++] = (uint8_t)(security_seed);
+        printk("[UDS] Seed 0x%08X issued\n", security_seed);
+        break;
+    }
+    case UDS_27_SUB_SEND_KEY: {
+        if (len < 5) { neg_rsp(UDS_SID_SECURITY_ACCESS, UDS_NRC_IMLOIF); return; }
+        uint32_t key = ((uint32_t)data[1] << 24) |
+                       ((uint32_t)data[2] << 16) |
+                       ((uint32_t)data[3] << 8)  |
+                       data[4];
+        if (key != ~security_seed) {
+            printk("[UDS] Key 0x%08X rejected\n", key);
+            neg_rsp(UDS_SID_SECURITY_ACCESS, UDS_NRC_SAD);
+            return;
+        }
+        ecu_state_set_security_status(true);
+        printk("[UDS] Security unlocked\n");
+        rsp_len = 0;
+        resp_buf[rsp_len++] = UDS_SID_SECURITY_ACCESS + UDS_SID_RESPONSE_BASE;
+        resp_buf[rsp_len++] = 0x02;
+        break;
+    }
+    default:
+        neg_rsp(UDS_SID_SECURITY_ACCESS, UDS_NRC_SFNS);
+        break;
+    }
+}
+
+/* =================================================================
+ * 0x2E – WriteDataByIdentifier
+ * Request : 2E [DID_hi] [DID_lo] [data...]
+ * Response: 6E [DID_hi] [DID_lo]
+ * ================================================================ */
+static void handle_0x2E(const uint8_t *data, uint16_t len)
+{
+    if (len < 2) { neg_rsp(UDS_SID_WRITE_DATA_BY_IDENTIFIER, UDS_NRC_IMLOIF); return; }
+
+    uint16_t did = ((uint16_t)data[0] << 8) | data[1];
+    const uint8_t *payload = data + 2;
+    uint16_t payload_len = len - 2;
+
+    switch (did) {
+    case DID_DRIVE_MODE: {
+        if (payload_len < 1) { neg_rsp(UDS_SID_WRITE_DATA_BY_IDENTIFIER, UDS_NRC_IMLOIF); return; }
+        uint8_t mode = payload[0];
+        if (mode > DRIVE_MODE_SPORT) {
+            neg_rsp(UDS_SID_WRITE_DATA_BY_IDENTIFIER, UDS_NRC_ROOR);
+            return;
+        }
+        ecu_state_set_drive_mode((drive_mode_t)mode);
+        break;
+    }
+    case DID_UDS_SESSION: {
+        if (payload_len < 1) { neg_rsp(UDS_SID_WRITE_DATA_BY_IDENTIFIER, UDS_NRC_IMLOIF); return; }
+        ecu_state_set_uds_session(payload[0]);
+        break;
+    }
+    case DID_SECURITY_STATUS: {
+        if (payload_len < 1) { neg_rsp(UDS_SID_WRITE_DATA_BY_IDENTIFIER, UDS_NRC_IMLOIF); return; }
+        ecu_state_set_security_status(payload[0] != 0);
+        break;
+    }
+    case DID_VIN: {
+        if (payload_len < VIN_LEN) { neg_rsp(UDS_SID_WRITE_DATA_BY_IDENTIFIER, UDS_NRC_IMLOIF); return; }
+        // VIN write not implemented in this simulator
+        break;
+    }
+    case DID_MAC: {
+        if (payload_len < 6) { neg_rsp(UDS_SID_WRITE_DATA_BY_IDENTIFIER, UDS_NRC_IMLOIF); return; }
+        // MAC write not implemented in this simulator
+        break;
+    }
+    case DID_DTC_STATUS: {
+        if (payload_len < 4) { neg_rsp(UDS_SID_WRITE_DATA_BY_IDENTIFIER, UDS_NRC_IMLOIF); return; }
+        uint32_t dtc = ((uint32_t)payload[0] << 16) |
+                       ((uint32_t)payload[1] << 8)  |
+                       payload[2];
+        uint8_t status = payload[3];
+        if (!dem_set_status(dtc, status)) {
+            neg_rsp(UDS_SID_WRITE_DATA_BY_IDENTIFIER, UDS_NRC_CNC);
+            return;
+        }
+        printk("[UDS] Wrote DTC 0x%06X status = 0x%02X via DID 0x200A\n", dtc, status);
+        break;
+    }
+    default:
+        neg_rsp(UDS_SID_WRITE_DATA_BY_IDENTIFIER, UDS_NRC_ROOR);
+        return;
+    }
+
+    rsp_len = 0;
+    resp_buf[rsp_len++] = UDS_SID_WRITE_DATA_BY_IDENTIFIER + UDS_SID_RESPONSE_BASE;
+    resp_buf[rsp_len++] = data[0];
+    resp_buf[rsp_len++] = data[1];
+}
+
+/* =================================================================
+ * 0x3E – TesterPresent
+ * Request : 3E [subFunction=0x00 | 0x80]
+ * Response: 7E [subFunction]  (omitted if suppressBit set)
+ * ================================================================ */
+static void handle_0x3E(const uint8_t *data, uint16_t len)
+{
+    uint8_t sub = (len >= 1) ? (data[0] & 0x7F) : 0x00;
+
+    s3_start();
+
+    if (len >= 1 && (data[0] & 0x80)) {
+        rsp_len = 0;
+        return;
+    }
+
+    rsp_len = 0;
+    resp_buf[rsp_len++] = UDS_SID_TESTER_PRESENT + UDS_SID_RESPONSE_BASE;
+    if (len >= 1)
+        resp_buf[rsp_len++] = sub;
+}
+
+/* =================================================================
+ * Session / Security access matrix
+ * ================================================================ */
+
+static uint8_t check_session_access(uint8_t sid)
+{
+    uint8_t ses = ecu_state_get_uds_session();
+
+    if (ses == UDS_SESSION_DEFAULT) {
+        switch (sid) {
+        case UDS_SID_DIAGNOSTIC_SESSION_CONTROL:
+        case UDS_SID_TESTER_PRESENT:
+        case UDS_SID_READ_DATA_BY_IDENTIFIER:
+        case UDS_SID_READ_DTC_INFO:
+            return 0;
+        case UDS_SID_SECURITY_ACCESS:
+            return UDS_NRC_SFNSIAS;
+        default:
+            return UDS_NRC_SNS;
+        }
+    }
+
+    if (ses == UDS_SESSION_EXTENDED)
+        return 0;
+
+    if (ses == UDS_SESSION_PROGRAMMING) {
+        switch (sid) {
+        case UDS_SID_DIAGNOSTIC_SESSION_CONTROL:
+        case UDS_SID_TESTER_PRESENT:
+        case UDS_SID_SECURITY_ACCESS:
+        case UDS_SID_WRITE_DATA_BY_IDENTIFIER:
+            return 0;
+        default:
+            return UDS_NRC_SNS;
+        }
+    }
+
+    return UDS_NRC_SNS;
+}
+
+static uint8_t check_security_access(uint8_t sid)
+{
+    if (ecu_state_get_security_status())
+        return 0;
+
+    switch (sid) {
+    case UDS_SID_ECU_RESET:
+    case UDS_SID_CLEAR_DIAGNOSTIC_INFO:
+    case UDS_SID_WRITE_DATA_BY_IDENTIFIER:
+        return UDS_NRC_SAD;
+    default:
+        return 0;
+    }
+}
+
+/* =================================================================
+ * Main dispatcher
+ * ================================================================ */
+bool uds_process_request(const uds_message_t *req, uds_message_t *rsp)
+{
+    if (!req || !rsp || !req->data || req->len < 1)
+        return false;
+
+    if (!uds_initialized)
+        uds_init();
+
+    memset(resp_buf, 0, sizeof(resp_buf));
+    rsp_len = 0;
+
+    uint8_t sid = req->data[0];
+
+    if (sid == UDS_SID_DIAGNOSTIC_SESSION_CONTROL) {
+        handle_0x10(req->data + 1, req->len - 1);
+        goto out;
+    }
+
+    {
+        uint8_t nrc = check_session_access(sid);
+        if (nrc) { neg_rsp(sid, nrc); goto out; }
+    }
+
+    {
+        uint8_t nrc = check_security_access(sid);
+        if (nrc) { neg_rsp(sid, nrc); goto out; }
+    }
+
+    switch (sid) {
+    case UDS_SID_TESTER_PRESENT:
+        handle_0x3E(req->data + 1, req->len - 1);
+        break;
+    case UDS_SID_ECU_RESET:
+        handle_0x11(req->data + 1, req->len - 1);
+        break;
+    case UDS_SID_SECURITY_ACCESS:
+        handle_0x27(req->data + 1, req->len - 1);
+        break;
+    case UDS_SID_READ_DTC_INFO:
+        handle_0x19(req->data + 1, req->len - 1);
+        break;
+    case UDS_SID_CLEAR_DIAGNOSTIC_INFO:
+        handle_0x14(req->data + 1, req->len - 1);
+        break;
+    case UDS_SID_READ_DATA_BY_IDENTIFIER:
+        handle_0x22(req->data + 1, req->len - 1);
+        break;
+    case UDS_SID_WRITE_DATA_BY_IDENTIFIER:
+        handle_0x2E(req->data + 1, req->len - 1);
+        break;
+    default:
+        neg_rsp(sid, UDS_NRC_SNS);
+        break;
+    }
+
+out:
+    rsp->data = resp_buf;
+    rsp->len  = rsp_len;
+    return true;
+}

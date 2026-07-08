@@ -1,0 +1,602 @@
+from __future__ import annotations
+
+from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtWidgets import (
+    QWidget,
+    QVBoxLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QFrame,
+    QLineEdit,
+    QMessageBox,
+    QCheckBox,
+    QComboBox,
+    QStackedWidget,
+)
+
+from models.engine_state import EngineState, DTC_CATALOG, DTC_STATUS_BITS, DRIVE_MODE_NAMES, SESSION_NAMES
+
+TEXT_PRIMARY = "#F1F1F1"
+TEXT_SECONDARY = "#9AA0A6"
+BORDER = "#2A2C30"
+PANEL_BG = "#18191C"
+ACCENT = "#3B82F6"
+
+SESSION_COLORS = {
+    "DEFAULT": "#9AA0A6",
+    "EXTENDED": "#22C55E",
+    "PROGRAMMING": "#EAB308",
+}
+
+MODE_DOT_COLORS = {
+    "CITY": "#3B82F6",
+    "HIGHWAY": "#22C55E",
+    "SPORT": "#EF4444",
+}
+
+_SMALL_BTN = """
+QPushButton {
+    background-color: #202226; color: """ + TEXT_PRIMARY + """;
+    border: 1px solid """ + BORDER + """; border-radius: 6px;
+    padding: 4px 10px; font-size: 11px; font-weight: 600;
+}
+QPushButton:hover { background-color: #26282D; border-color: """ + ACCENT + """; }
+QPushButton:pressed { background-color: #1B1D21; }
+QPushButton:disabled { color: """ + TEXT_SECONDARY + """; background-color: #1A1B1E; }
+"""
+
+_DANGER_BTN = _SMALL_BTN.replace("#26282D; border-color: #3B82F6", "#3A1F1F; border-color: #EF4444")
+
+_COMBO_STYLE = f"""
+QComboBox {{
+    background-color: #202226; color: {TEXT_PRIMARY};
+    border: 1px solid {BORDER}; border-radius: 6px;
+    padding: 4px 8px; font-size: 11px; font-weight: 600;
+}}
+QComboBox:hover {{ border-color: {ACCENT}; }}
+QComboBox::drop-down {{ border: none; }}
+QComboBox QAbstractItemView {{
+    background-color: #202226; color: {TEXT_PRIMARY};
+    border: 1px solid {BORDER}; selection-background-color: {ACCENT};
+    font-size: 11px;
+}}
+"""
+
+
+class VehicleInfoWidget(QFrame):
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        self._gear_label = QLabel("GEAR --")
+        self._gear_label.setStyleSheet(
+            f"color: {TEXT_PRIMARY}; font-size: 22px; font-weight: 800;"
+        )
+        layout.addWidget(self._gear_label)
+        layout.addStretch(1)
+
+        self._mode_label = QLabel("--")
+        self._mode_label.setStyleSheet(
+            f"color: {TEXT_PRIMARY}; font-size: 14px; font-weight: 700;"
+        )
+        layout.addWidget(self._mode_label)
+
+    def update_state(self, state: EngineState) -> None:
+        if not state.valid:
+            self._gear_label.setText("GEAR --")
+            self._mode_label.setText("--")
+            self._mode_label.setStyleSheet(f"color: {TEXT_PRIMARY}; font-size: 14px; font-weight: 700;")
+            return
+        self._gear_label.setText(f"GEAR {state.gear}")
+        self._mode_label.setText(state.mode_name)
+        color = MODE_DOT_COLORS.get(state.mode_name, TEXT_PRIMARY)
+        self._mode_label.setStyleSheet(f"color: {color}; font-size: 14px; font-weight: 700;")
+
+
+class SystemPanel(QFrame):
+    default_clicked = pyqtSignal()
+    extended_clicked = pyqtSignal()
+    unlock_clicked = pyqtSignal()
+    reset_clicked = pyqtSignal()
+    clear_dtc_clicked = pyqtSignal()
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("systemPanel")
+        self.setStyleSheet(
+            f"""
+            #systemPanel {{
+                background-color: {PANEL_BG};
+                border: 1px solid {BORDER};
+                border-radius: 10px;
+            }}
+            QLabel {{ background: transparent; }}
+            """
+        )
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 12, 14, 12)
+        outer.setSpacing(8)
+
+        session_row = QHBoxLayout()
+        session_title = QLabel("SESSION")
+        session_title.setStyleSheet(
+            f"color: {TEXT_SECONDARY}; font-size: 10px; font-weight: 700; letter-spacing: 1px;"
+        )
+        session_row.addWidget(session_title)
+        session_row.addStretch(1)
+        self._session_value = QLabel("DEFAULT (0x01)")
+        self._session_value.setStyleSheet(
+            f"color: {SESSION_COLORS['DEFAULT']}; font-size: 13px; font-weight: 700;"
+        )
+        session_row.addWidget(self._session_value)
+        outer.addLayout(session_row)
+
+        security_row = QHBoxLayout()
+        security_title = QLabel("SECURITY")
+        security_title.setStyleSheet(
+            f"color: {TEXT_SECONDARY}; font-size: 10px; font-weight: 700; letter-spacing: 1px;"
+        )
+        security_row.addWidget(security_title)
+        security_row.addStretch(1)
+        self._security_value = QLabel("Locked")
+        self._security_value.setStyleSheet("color: #EF4444; font-size: 13px; font-weight: 700;")
+        security_row.addWidget(self._security_value)
+        outer.addLayout(security_row)
+
+        vin_row = QHBoxLayout()
+        vin_title = QLabel("VIN")
+        vin_title.setStyleSheet(
+            f"color: {TEXT_SECONDARY}; font-size: 10px; font-weight: 700; letter-spacing: 1px;"
+        )
+        vin_row.addWidget(vin_title)
+        vin_row.addStretch(1)
+        self._vin_value = QLabel("--")
+        self._vin_value.setStyleSheet(f"color: {TEXT_PRIMARY}; font-size: 11px; font-weight: 600;")
+        vin_row.addWidget(self._vin_value)
+        outer.addLayout(vin_row)
+
+        mac_row = QHBoxLayout()
+        mac_title = QLabel("MAC")
+        mac_title.setStyleSheet(
+            f"color: {TEXT_SECONDARY}; font-size: 10px; font-weight: 700; letter-spacing: 1px;"
+        )
+        mac_row.addWidget(mac_title)
+        mac_row.addStretch(1)
+        self._mac_value = QLabel("--")
+        self._mac_value.setStyleSheet(
+            f"color: {TEXT_PRIMARY}; font-size: 11px; font-weight: 600; font-family: monospace;"
+        )
+        mac_row.addWidget(self._mac_value)
+        outer.addLayout(mac_row)
+
+        countdown_row = QHBoxLayout()
+        countdown_title = QLabel("SESSION EXPIRES")
+        countdown_title.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 10px;")
+        countdown_row.addWidget(countdown_title)
+        countdown_row.addStretch(1)
+        self._countdown_value = QLabel("--")
+        self._countdown_value.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
+        countdown_row.addWidget(self._countdown_value)
+        outer.addLayout(countdown_row)
+
+        self._transition_label = QLabel("")
+        self._transition_label.setStyleSheet("color: #EAB308; font-size: 11px; font-weight: 600;")
+        outer.addWidget(self._transition_label)
+
+        divider = QFrame()
+        divider.setFixedHeight(1)
+        divider.setStyleSheet(f"background-color: {BORDER};")
+        outer.addWidget(divider)
+
+        session_buttons = QHBoxLayout()
+        session_buttons.setSpacing(8)
+        self._default_btn = QPushButton("Default")
+        self._extended_btn = QPushButton("Extended")
+        self._unlock_btn = QPushButton("Unlock")
+        for btn in (self._default_btn, self._extended_btn, self._unlock_btn):
+            btn.setStyleSheet(_SMALL_BTN)
+            session_buttons.addWidget(btn)
+        outer.addLayout(session_buttons)
+
+        danger_buttons = QHBoxLayout()
+        danger_buttons.setSpacing(8)
+        self._reset_btn = QPushButton("ECU Reset")
+        self._clear_btn = QPushButton("Clear DTC")
+        for btn in (self._reset_btn, self._clear_btn):
+            btn.setStyleSheet(_DANGER_BTN)
+            danger_buttons.addWidget(btn)
+        outer.addLayout(danger_buttons)
+
+        outer.addStretch(1)
+
+        self._default_btn.clicked.connect(self.default_clicked.emit)
+        self._extended_btn.clicked.connect(self.extended_clicked.emit)
+        self._unlock_btn.clicked.connect(self.unlock_clicked.emit)
+        self._reset_btn.clicked.connect(self._confirm_reset)
+        self._clear_btn.clicked.connect(self._confirm_clear)
+
+    def _confirm_reset(self) -> None:
+        answer = QMessageBox.question(
+            self,
+            "Confirm ECU Reset",
+            "This will trigger an ECU_RESET on the target. Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.reset_clicked.emit()
+
+    def _confirm_clear(self) -> None:
+        answer = QMessageBox.question(
+            self,
+            "Confirm Clear DTC",
+            "This will clear all stored diagnostic trouble codes. Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.clear_dtc_clicked.emit()
+
+    def update_state(self, state: EngineState) -> None:
+        if not state.valid:
+            self._session_value.setText("--")
+            self._session_value.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 13px; font-weight: 700;")
+            self._security_value.setText("--")
+            self._security_value.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 13px; font-weight: 700;")
+            return
+
+        name = state.session_name
+        color = SESSION_COLORS.get(name, TEXT_PRIMARY)
+        self._session_value.setText(f"{name} (0x{state.session:02X})")
+        self._session_value.setStyleSheet(f"color: {color}; font-size: 13px; font-weight: 700;")
+
+        if state.is_unlocked:
+            self._security_value.setText("Unlocked")
+            self._security_value.setStyleSheet("color: #22C55E; font-size: 13px; font-weight: 700;")
+        else:
+            self._security_value.setText("Locked")
+            self._security_value.setStyleSheet("color: #EF4444; font-size: 13px; font-weight: 700;")
+
+    def set_vin_mac(self, vin: str, mac: str) -> None:
+        self._vin_value.setText(vin)
+        self._mac_value.setText(mac)
+
+    def set_countdown(self, seconds_left: float) -> None:
+        self._countdown_value.setText(f"{max(0, seconds_left):.1f}s")
+
+    def set_transition_status(self, text: str, is_error: bool = False) -> None:
+        color = "#EF4444" if is_error else "#EAB308"
+        self._transition_label.setStyleSheet(f"color: {color}; font-size: 11px; font-weight: 600;")
+        self._transition_label.setText(text)
+
+    def set_buttons_enabled(self, enabled: bool) -> None:
+        for btn in (
+            self._default_btn,
+            self._extended_btn,
+            self._unlock_btn,
+            self._reset_btn,
+            self._clear_btn,
+        ):
+            btn.setEnabled(enabled)
+
+
+def _section_label(text: str) -> QLabel:
+    lbl = QLabel(text)
+    lbl.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 10px; font-weight: 600;")
+    return lbl
+
+
+class _BaseBuilder(QWidget):
+    """Base for a single preset builder page."""
+
+    write_requested = pyqtSignal(str, str)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(6)
+
+
+class _ModeBuilder(_BaseBuilder):
+    DID = "2004"
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._layout.addWidget(_section_label("Drive Mode"))
+        self._combo = QComboBox()
+        self._combo.setStyleSheet(_COMBO_STYLE)
+        for name in DRIVE_MODE_NAMES.values():
+            self._combo.addItem(name)
+        self._layout.addWidget(self._combo)
+
+        self._preview = QLabel("")
+        self._preview.setStyleSheet(f"color: #9AA0A6; font-size: 10px; font-family: monospace;")
+        self._layout.addWidget(self._preview)
+
+        self._send = QPushButton("Send Drive Mode")
+        self._send.setStyleSheet(_SMALL_BTN)
+        self._send.setMaximumHeight(26)
+        self._layout.addWidget(self._send)
+
+        self._combo.currentIndexChanged.connect(self._refresh)
+        self._send.clicked.connect(self._do_send)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        idx = self._combo.currentIndex()
+        self._preview.setText(f"0x2E 20 04 0x{idx:02X} = {self.DID}{idx:02X}")
+
+    def _do_send(self) -> None:
+        val = f"{self._combo.currentIndex():02X}"
+        self.write_requested.emit(self.DID, val)
+
+
+class _SessionBuilder(_BaseBuilder):
+    DID = "2005"
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._layout.addWidget(_section_label("Session"))
+
+        self._combo = QComboBox()
+        self._combo.setStyleSheet(_COMBO_STYLE)
+        for val, name in sorted(SESSION_NAMES.items()):
+            self._combo.addItem(f"{name} (0x{val:02X})", val)
+        self._layout.addWidget(self._combo)
+
+        self._preview = QLabel("")
+        self._preview.setStyleSheet(f"color: #9AA0A6; font-size: 10px; font-family: monospace;")
+        self._layout.addWidget(self._preview)
+
+        self._send = QPushButton("Send Session")
+        self._send.setStyleSheet(_SMALL_BTN)
+        self._send.setMaximumHeight(26)
+        self._layout.addWidget(self._send)
+
+        self._combo.currentIndexChanged.connect(self._refresh)
+        self._send.clicked.connect(self._do_send)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        val = self._combo.currentData()
+        self._preview.setText(f"0x2E 20 05 0x{val:02X} = {self.DID}{val:02X}")
+
+    def _do_send(self) -> None:
+        val = f"{self._combo.currentData():02X}"
+        self.write_requested.emit(self.DID, val)
+
+
+class _SecurityBuilder(_BaseBuilder):
+    DID = "2006"
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._layout.addWidget(_section_label("Security Access"))
+
+        hint = QLabel("Sends unlock request (0x01) to DID 0x2006")
+        hint.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 10px;")
+        self._layout.addWidget(hint)
+
+        self._preview = QLabel("0x2E 20 06 0x01 = 200601")
+        self._preview.setStyleSheet(f"color: #9AA0A6; font-size: 10px; font-family: monospace;")
+        self._layout.addWidget(self._preview)
+
+        self._send = QPushButton("Send Security Unlock")
+        self._send.setStyleSheet(_SMALL_BTN)
+        self._send.setMaximumHeight(26)
+        self._layout.addWidget(self._send)
+
+        self._send.clicked.connect(lambda: self.write_requested.emit(self.DID, "01"))
+
+
+class _DTCBuilder(_BaseBuilder):
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+
+        dtc_sel_row = QHBoxLayout()
+        dtc_sel_row.setSpacing(6)
+        dtc_sel_row.addWidget(_section_label("DTC:"))
+        self._combo = QComboBox()
+        self._combo.setStyleSheet(_COMBO_STYLE)
+        self._combo.setMinimumWidth(180)
+        for code, name in DTC_CATALOG.items():
+            label = name.split(" - ", 1)[0]
+            self._combo.addItem(f"{label} (0x{code:06X})", code)
+        dtc_sel_row.addWidget(self._combo)
+        dtc_sel_row.addStretch(1)
+        self._layout.addLayout(dtc_sel_row)
+
+        self._layout.addWidget(_section_label("Status bits:"))
+        bits_grid = QHBoxLayout()
+        bits_grid.setSpacing(2)
+        self._status_checks: list[QCheckBox] = []
+        for i, name in enumerate(DTC_STATUS_BITS):
+            cb = QCheckBox(name)
+            cb.setStyleSheet(
+                f"""
+                QCheckBox {{
+                    color: {TEXT_PRIMARY}; font-size: 10px; font-weight: 600;
+                    spacing: 2px;
+                }}
+                QCheckBox::indicator {{
+                    width: 12px; height: 12px;
+                    border: 1px solid {BORDER}; border-radius: 3px;
+                    background-color: #202226;
+                }}
+                QCheckBox::indicator:checked {{
+                    background-color: {['#9AA0A6','#A78BFA','#EAB308','#EF4444','#3B82F6','#22C55E','#F97316','#EC4899'][i]};
+                    border: 1px solid #FFFFFF44;
+                }}
+                """
+            )
+            cb.stateChanged.connect(self._refresh)
+            bits_grid.addWidget(cb)
+            self._status_checks.append(cb)
+        self._layout.addLayout(bits_grid)
+
+        bottom = QHBoxLayout()
+        self._preview = QLabel("")
+        self._preview.setStyleSheet(f"color: #9AA0A6; font-size: 10px; font-family: monospace;")
+        bottom.addWidget(self._preview, 1)
+        self._send = QPushButton("Send DTC Status")
+        self._send.setStyleSheet(_SMALL_BTN)
+        self._send.setMaximumHeight(26)
+        bottom.addWidget(self._send)
+        self._layout.addLayout(bottom)
+
+        self._combo.currentIndexChanged.connect(self._refresh)
+        self._send.clicked.connect(self._do_send)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        dtc = self._combo.currentData()
+        status = 0
+        for i, cb in enumerate(self._status_checks):
+            if cb.isChecked():
+                status |= 1 << i
+        self._preview.setText(f"0x2E 20 0A {dtc:06X} 0x{status:02X} = 200A{dtc:06X}{status:02X}")
+
+    def _do_send(self) -> None:
+        dtc = self._combo.currentData()
+        status = 0
+        for i, cb in enumerate(self._status_checks):
+            if cb.isChecked():
+                status |= 1 << i
+        data = f"{dtc:06X}{status:02X}"
+        self.write_requested.emit("200A", data)
+
+
+class _CustomBuilder(_BaseBuilder):
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._layout.addWidget(_section_label("Custom Write"))
+
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self._did_input = QLineEdit()
+        self._did_input.setPlaceholderText("DID hex")
+        self._did_input.setStyleSheet(
+            f"""
+            QLineEdit {{
+                background-color: #202226; color: {TEXT_PRIMARY};
+                border: 1px solid {BORDER}; border-radius: 6px;
+                padding: 6px 10px; font-size: 12px; font-weight: 600;
+                font-family: monospace;
+            }}
+            QLineEdit:focus {{ border-color: {ACCENT}; }}
+            """
+        )
+        self._did_input.setMaximumWidth(90)
+        row.addWidget(self._did_input)
+
+        self._data_input = QLineEdit()
+        self._data_input.setPlaceholderText("Data (hex, e.g. 01)")
+        self._data_input.setStyleSheet(
+            f"""
+            QLineEdit {{
+                background-color: #202226; color: {TEXT_PRIMARY};
+                border: 1px solid {BORDER}; border-radius: 6px;
+                padding: 6px 10px; font-size: 12px; font-weight: 600;
+                font-family: monospace;
+            }}
+            QLineEdit:focus {{ border-color: {ACCENT}; }}
+            """
+        )
+        row.addWidget(self._data_input, 1)
+
+        self._send = QPushButton("Write")
+        self._send.setStyleSheet(_SMALL_BTN)
+        self._send.setMaximumWidth(64)
+        row.addWidget(self._send)
+        self._layout.addLayout(row)
+
+        self._send.clicked.connect(self._do_send)
+
+    def _do_send(self) -> None:
+        did = self._did_input.text().strip()
+        data = self._data_input.text().strip()
+        if not did or not data:
+            return
+        self.write_requested.emit(did, data)
+
+
+class WriteDataPanel(QFrame):
+    write_data_clicked = pyqtSignal(str, str)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("writeDataPanel")
+        self.setStyleSheet(
+            f"""
+            #writeDataPanel {{
+                background-color: {PANEL_BG};
+                border: 1px solid {BORDER};
+                border-radius: 10px;
+            }}
+            QLabel {{ background: transparent; }}
+            """
+        )
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 12, 14, 12)
+        outer.setSpacing(8)
+
+        title = QLabel("WRITE BY IDENTIFIER (0x2E)")
+        title.setStyleSheet(
+            f"color: {TEXT_SECONDARY}; font-size: 10px; font-weight: 700; letter-spacing: 1px;"
+        )
+        outer.addWidget(title)
+
+        presets_row = QHBoxLayout()
+        presets_row.setSpacing(4)
+        self._preset_mode = QPushButton("Drive Mode")
+        self._preset_session = QPushButton("Session")
+        self._preset_security = QPushButton("Security")
+        self._preset_dtc = QPushButton("DTC Status")
+        self._preset_custom = QPushButton("Custom")
+        for btn in (self._preset_mode, self._preset_session, self._preset_security,
+                    self._preset_dtc, self._preset_custom):
+            btn.setStyleSheet(_SMALL_BTN)
+            btn.setMaximumHeight(28)
+            presets_row.addWidget(btn)
+        outer.addLayout(presets_row)
+
+        self._stack = QStackedWidget()
+        self._mode_page = _ModeBuilder()
+        self._session_page = _SessionBuilder()
+        self._security_page = _SecurityBuilder()
+        self._dtc_page = _DTCBuilder()
+        self._custom_page = _CustomBuilder()
+
+        for page in (self._mode_page, self._session_page, self._security_page,
+                     self._dtc_page, self._custom_page):
+            page.write_requested.connect(self._forward_write)
+            self._stack.addWidget(page)
+
+        self._stack.setCurrentIndex(4)
+        outer.addWidget(self._stack)
+
+        self._write_result_label = QLabel("")
+        self._write_result_label.setStyleSheet("color: #EAB308; font-size: 10px; font-weight: 600;")
+        outer.addWidget(self._write_result_label)
+
+        outer.addStretch(1)
+
+        self._preset_mode.clicked.connect(lambda: self._stack.setCurrentIndex(0))
+        self._preset_session.clicked.connect(lambda: self._stack.setCurrentIndex(1))
+        self._preset_security.clicked.connect(lambda: self._stack.setCurrentIndex(2))
+        self._preset_dtc.clicked.connect(lambda: self._stack.setCurrentIndex(3))
+        self._preset_custom.clicked.connect(lambda: self._stack.setCurrentIndex(4))
+
+    def _forward_write(self, did: str, data: str) -> None:
+        self.write_data_clicked.emit(did, data)
+
+    def set_write_result(self, message: str, is_error: bool) -> None:
+        color = "#EF4444" if is_error else "#22C55E"
+        self._write_result_label.setStyleSheet(f"color: {color}; font-size: 10px; font-weight: 600;")
+        self._write_result_label.setText(message)

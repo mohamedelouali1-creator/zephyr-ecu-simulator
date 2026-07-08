@@ -1,0 +1,4 @@
+tests:
+  uds.core:
+    platform_allow: native_sim
+    tags: uds diagnostic

@@ -1,0 +1,264 @@
+#include "dem.h"
+#include "nvm.h"
+#include "ffm.h"
+#include "state_vector.h"
+#include <zephyr/sys/printk.h>
+#include <string.h>
+
+static struct {
+    dtc_entry_t table[MAX_DTC_COUNT];
+    uint8_t     count;
+} dem_data;
+
+static K_MUTEX_DEFINE(dem_mutex);
+
+static dtc_entry_t *find_entry(uint32_t code)
+{
+    for (uint8_t i = 0; i < dem_data.count; i++) {
+        if (dem_data.table[i].dtc_code == code) {
+            return &dem_data.table[i];
+        }
+    }
+    return NULL;
+}
+
+static dtc_entry_t *create_entry(uint32_t code, uint8_t ftb)
+{
+    if (dem_data.count >= MAX_DTC_COUNT) return NULL;
+
+    dtc_entry_t *e = &dem_data.table[dem_data.count];
+    memset(e, 0, sizeof(dtc_entry_t));
+    e->dtc_code = code;
+    e->ftb = ftb;
+    e->status_byte = DTC_STATUS_TEST_NOT_COMPLETED_SINCE_LAST_CLEAR |
+                     DTC_STATUS_TEST_NOT_COMPLETED_THIS_OP_CYCLE;
+    dem_data.count++;
+
+    printk("[DEM] Created DTC 0x%06X FTB=0x%02X (entry #%u)\n", code, ftb, dem_data.count - 1);
+    nvm_save_table(dem_data.table, dem_data.count);
+    return e;
+}
+
+void dem_init(void)
+{
+    nvm_init();
+
+    memset(&dem_data, 0, sizeof(dem_data));
+
+    uint8_t loaded = nvm_load_table(dem_data.table, MAX_DTC_COUNT);
+    if (loaded > 0) {
+        dem_data.count = loaded;
+        printk("[DEM] Restored %u DTC(s) from NVS\n", loaded);
+    } else {
+        printk("[DEM] No DTCs in NVS, starting fresh\n");
+    }
+
+    ffm_init();
+}
+
+void dem_start_new_cycle(void)
+{
+    k_mutex_lock(&dem_mutex, K_FOREVER);
+
+    for (uint8_t i = 0; i < dem_data.count; i++) {
+        dtc_entry_t *e = &dem_data.table[i];
+
+        uint8_t old_status = e->status_byte;
+        bool had_failure_last_cycle = (old_status & DTC_STATUS_TEST_FAILED_THIS_OP_CYCLE) != 0;
+        bool was_pending = (old_status & DTC_STATUS_PENDING_DTC) != 0;
+
+        if (was_pending) {
+            e->pending_prev_cycle = 1;
+            e->aging_counter = 0;
+            printk("[DEM] 2-trip: DTC 0x%06X was pending last cycle\n", e->dtc_code);
+        } else {
+            e->pending_prev_cycle = 0;
+
+            if (e->status_byte & DTC_STATUS_CONFIRMED_DTC) {
+                e->aging_counter++;
+                if (e->aging_counter >= DEM_AGING_THRESHOLD) {
+                    e->status_byte &= ~(DTC_STATUS_CONFIRMED_DTC |
+                                        DTC_STATUS_WARNING_INDICATOR_REQUESTED);
+                    e->aging_counter = 0;
+                    printk("[DEM] DTC 0x%06X healed after %u clean cycles\n",
+                           e->dtc_code, DEM_AGING_THRESHOLD);
+                }
+            }
+        }
+
+        e->status_byte &= ~(DTC_STATUS_TEST_FAILED |
+                            DTC_STATUS_TEST_FAILED_THIS_OP_CYCLE |
+                            DTC_STATUS_PENDING_DTC |
+                            DTC_STATUS_TEST_NOT_COMPLETED_THIS_OP_CYCLE);
+        e->status_byte |= DTC_STATUS_TEST_NOT_COMPLETED_THIS_OP_CYCLE;
+        e->counter = 0;
+
+        if (had_failure_last_cycle)
+            e->status_byte |= DTC_STATUS_PENDING_DTC;
+    }
+
+    ffm_increment_cycle();
+
+    k_mutex_unlock(&dem_mutex);
+
+    nvm_save_table(dem_data.table, dem_data.count);
+
+    printk("[DEM] New operation cycle started\n");
+}
+
+bool dem_report_event(uint32_t code, uint8_t ftb, bool test_failed)
+{
+    k_mutex_lock(&dem_mutex, K_FOREVER);
+
+    dtc_entry_t *entry = find_entry(code);
+    if (!entry) {
+        if (!test_failed) {
+            k_mutex_unlock(&dem_mutex);
+            return true;
+        }
+        entry = create_entry(code, ftb);
+        if (!entry) {
+            printk("[DEM] Cannot create DTC 0x%06X: table full (%u/%u)\n",
+                   code, dem_data.count, MAX_DTC_COUNT);
+            k_mutex_unlock(&dem_mutex);
+            return false;
+        }
+    }
+
+    uint8_t old_status = entry->status_byte;
+
+    entry->status_byte &= ~(DTC_STATUS_TEST_NOT_COMPLETED_SINCE_LAST_CLEAR |
+                            DTC_STATUS_TEST_NOT_COMPLETED_THIS_OP_CYCLE);
+
+    if (test_failed) {
+        entry->status_byte |= DTC_STATUS_TEST_FAILED;
+        entry->status_byte |= DTC_STATUS_TEST_FAILED_THIS_OP_CYCLE;
+        entry->status_byte |= DTC_STATUS_TEST_FAILED_SINCE_LAST_CLEAR;
+
+        if (entry->counter < 100) entry->counter++;
+
+        if (entry->counter >= DEM_DEBOUNCE_THRESHOLD) {
+            if (entry->pending_prev_cycle) {
+                entry->status_byte |= DTC_STATUS_CONFIRMED_DTC;
+                entry->status_byte |= DTC_STATUS_WARNING_INDICATOR_REQUESTED;
+                entry->occurrence_counter++;
+
+                ffm_capture(code, ftb,
+                            ecu_state_get_rpm(),
+                            ecu_state_get_temp(),
+                            ecu_state_get_speed(),
+                            ecu_state_get_oil_pressure(),
+                            ecu_state_get_fuel_level(),
+                            ecu_state_get_throttle_pedal(),
+                            ecu_state_get_brake_pedal());
+
+                entry->pending_prev_cycle = 0;
+            }
+
+            entry->status_byte |= DTC_STATUS_PENDING_DTC;
+        }
+    } else {
+
+        entry->status_byte &= ~DTC_STATUS_TEST_FAILED;
+
+        if (entry->counter > 0) entry->counter--;
+    }
+
+    if (entry->status_byte != old_status)
+        nvm_save_table(dem_data.table, dem_data.count);
+
+    k_mutex_unlock(&dem_mutex);
+
+    return true;
+}
+
+void dem_clear_all(void)
+{
+    k_mutex_lock(&dem_mutex, K_FOREVER);
+    dem_data.count = 0;
+    memset(dem_data.table, 0, sizeof(dem_data.table));
+    k_mutex_unlock(&dem_mutex);
+
+    nvm_erase_all();
+    ffm_clear();
+
+    printk("[DEM] All DTCs cleared (ClearDiagnosticInformation)\n");
+}
+
+uint8_t dem_get_all(dtc_entry_t *dest, uint8_t max)
+{
+    if (!dest || max == 0) return 0;
+
+    k_mutex_lock(&dem_mutex, K_FOREVER);
+    uint8_t copy = (dem_data.count < max) ? dem_data.count : max;
+    memcpy(dest, dem_data.table, copy * sizeof(dtc_entry_t));
+    k_mutex_unlock(&dem_mutex);
+
+    return copy;
+}
+
+bool dem_find_entry(uint32_t code, dtc_entry_t *out)
+{
+    if (!out) return false;
+
+    k_mutex_lock(&dem_mutex, K_FOREVER);
+    dtc_entry_t *e = find_entry(code);
+    if (e) {
+        memcpy(out, e, sizeof(dtc_entry_t));
+    }
+    k_mutex_unlock(&dem_mutex);
+
+    return e != NULL;
+}
+
+uint8_t dem_get_freeze_frames(ff_snapshot_t *dest, uint8_t max)
+{
+    return ffm_get_all(dest, max);
+}
+
+bool dem_remove_entry(uint32_t code)
+{
+    k_mutex_lock(&dem_mutex, K_FOREVER);
+
+    for (uint8_t i = 0; i < dem_data.count; i++) {
+        if (dem_data.table[i].dtc_code == code) {
+            uint8_t tail = dem_data.count - i - 1;
+            if (tail > 0)
+                memmove(&dem_data.table[i], &dem_data.table[i + 1],
+                        tail * sizeof(dtc_entry_t));
+            dem_data.count--;
+            k_mutex_unlock(&dem_mutex);
+
+            nvm_save_table(dem_data.table, dem_data.count);
+            ffm_remove_by_dtc(code);
+            printk("[DEM] Removed DTC 0x%06X\n", code);
+            return true;
+        }
+    }
+
+    k_mutex_unlock(&dem_mutex);
+    return false;
+}
+
+bool dem_set_status(uint32_t code, uint8_t status)
+{
+    k_mutex_lock(&dem_mutex, K_FOREVER);
+
+    dtc_entry_t *e = find_entry(code);
+    if (!e) {
+        k_mutex_unlock(&dem_mutex);
+        return false;
+    }
+
+    e->status_byte = status;
+    k_mutex_unlock(&dem_mutex);
+
+    nvm_save_table(dem_data.table, dem_data.count);
+    printk("[DEM] Set DTC 0x%06X status to 0x%02X\n", code, status);
+    return true;
+}
+
+void dem_clear_freeze_frames(void)
+{
+    ffm_clear();
+}

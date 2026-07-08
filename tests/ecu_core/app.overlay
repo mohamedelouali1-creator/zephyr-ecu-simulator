@@ -1,0 +1,18 @@
+/ {
+    aliases {
+        sw0 = &btn_rpm;
+        sw1 = &btn_temp;
+    };
+
+    gpio_keys: gpio-keys {
+        compatible = "gpio-keys";
+        btn_rpm: btn_rpm {
+            gpios = <&gpio0 0 GPIO_ACTIVE_HIGH>;
+            label = "RPM trouble button";
+        };
+        btn_temp: btn_temp {
+            gpios = <&gpio0 1 GPIO_ACTIVE_HIGH>;
+            label = "Temp trouble button";
+        };
+    };
+};
