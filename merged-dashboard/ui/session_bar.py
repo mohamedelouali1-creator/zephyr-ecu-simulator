@@ -99,6 +99,7 @@ class VehicleInfoWidget(QFrame):
 class SystemPanel(QFrame):
     default_clicked = pyqtSignal()
     extended_clicked = pyqtSignal()
+    programming_clicked = pyqtSignal()
     unlock_clicked = pyqtSignal()
     reset_clicked = pyqtSignal()
     clear_dtc_clicked = pyqtSignal()
@@ -196,8 +197,9 @@ class SystemPanel(QFrame):
         session_buttons.setSpacing(8)
         self._default_btn = QPushButton("Default")
         self._extended_btn = QPushButton("Extended")
+        self._programming_btn = QPushButton("Programming")
         self._unlock_btn = QPushButton("Unlock")
-        for btn in (self._default_btn, self._extended_btn, self._unlock_btn):
+        for btn in (self._default_btn, self._extended_btn, self._programming_btn, self._unlock_btn):
             btn.setStyleSheet(_SMALL_BTN)
             session_buttons.addWidget(btn)
         outer.addLayout(session_buttons)
@@ -215,6 +217,7 @@ class SystemPanel(QFrame):
 
         self._default_btn.clicked.connect(self.default_clicked.emit)
         self._extended_btn.clicked.connect(self.extended_clicked.emit)
+        self._programming_btn.clicked.connect(self.programming_clicked.emit)
         self._unlock_btn.clicked.connect(self.unlock_clicked.emit)
         self._reset_btn.clicked.connect(self._confirm_reset)
         self._clear_btn.clicked.connect(self._confirm_clear)
@@ -245,6 +248,8 @@ class SystemPanel(QFrame):
             self._session_value.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 13px; font-weight: 700;")
             self._security_value.setText("--")
             self._security_value.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 13px; font-weight: 700;")
+            self._vin_value.setText("--")
+            self._mac_value.setText("--")
             return
 
         name = state.session_name
@@ -258,6 +263,9 @@ class SystemPanel(QFrame):
         else:
             self._security_value.setText("Locked")
             self._security_value.setStyleSheet("color: #EF4444; font-size: 13px; font-weight: 700;")
+
+        if state.vin:
+            self._vin_value.setText(state.vin)
 
     def set_vin_mac(self, vin: str, mac: str) -> None:
         self._vin_value.setText(vin)
@@ -275,6 +283,7 @@ class SystemPanel(QFrame):
         for btn in (
             self._default_btn,
             self._extended_btn,
+            self._programming_btn,
             self._unlock_btn,
             self._reset_btn,
             self._clear_btn,
@@ -390,6 +399,58 @@ class _SecurityBuilder(_BaseBuilder):
         self._layout.addWidget(self._send)
 
         self._send.clicked.connect(lambda: self.write_requested.emit(self.DID, "01"))
+
+
+class _VINBuilder(_BaseBuilder):
+    DID = "F190"
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._layout.addWidget(_section_label("VIN"))
+
+        self._input = QLineEdit()
+        self._input.setPlaceholderText("17-character VIN")
+        self._input.setStyleSheet(
+            f"""
+            QLineEdit {{
+                background-color: #202226; color: {TEXT_PRIMARY};
+                border: 1px solid {BORDER}; border-radius: 6px;
+                padding: 6px 10px; font-size: 12px; font-weight: 600;
+                font-family: monospace;
+            }}
+            QLineEdit:focus {{ border-color: {ACCENT}; }}
+            """
+        )
+        self._input.setMaxLength(17)
+        self._layout.addWidget(self._input)
+
+        self._preview = QLabel("")
+        self._preview.setStyleSheet(f"color: #9AA0A6; font-size: 10px; font-family: monospace;")
+        self._layout.addWidget(self._preview)
+
+        self._send = QPushButton("Write VIN")
+        self._send.setStyleSheet(_SMALL_BTN)
+        self._send.setMaximumHeight(26)
+        self._layout.addWidget(self._send)
+
+        self._input.textChanged.connect(self._refresh)
+        self._send.clicked.connect(self._do_send)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        txt = self._input.text().strip()
+        if len(txt) == 17:
+            hex_str = txt.encode("ascii").hex().upper()
+            self._preview.setText(f"0x2E F1 90 ... = {self.DID}{hex_str}")
+        else:
+            self._preview.setText(f"Enter 17 chars (got {len(txt)})")
+
+    def _do_send(self) -> None:
+        txt = self._input.text().strip()
+        if len(txt) != 17:
+            return
+        hex_str = txt.encode("ascii").hex()
+        self.write_requested.emit(self.DID, hex_str)
 
 
 class _DTCBuilder(_BaseBuilder):
@@ -527,6 +588,7 @@ class _CustomBuilder(_BaseBuilder):
 
 class WriteDataPanel(QFrame):
     write_data_clicked = pyqtSignal(str, str)
+    ota_clicked = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -558,9 +620,10 @@ class WriteDataPanel(QFrame):
         self._preset_session = QPushButton("Session")
         self._preset_security = QPushButton("Security")
         self._preset_dtc = QPushButton("DTC Status")
+        self._preset_vin = QPushButton("VIN")
         self._preset_custom = QPushButton("Custom")
         for btn in (self._preset_mode, self._preset_session, self._preset_security,
-                    self._preset_dtc, self._preset_custom):
+                    self._preset_dtc, self._preset_vin, self._preset_custom):
             btn.setStyleSheet(_SMALL_BTN)
             btn.setMaximumHeight(28)
             presets_row.addWidget(btn)
@@ -571,27 +634,62 @@ class WriteDataPanel(QFrame):
         self._session_page = _SessionBuilder()
         self._security_page = _SecurityBuilder()
         self._dtc_page = _DTCBuilder()
+        self._vin_page = _VINBuilder()
         self._custom_page = _CustomBuilder()
 
         for page in (self._mode_page, self._session_page, self._security_page,
-                     self._dtc_page, self._custom_page):
+                     self._dtc_page, self._vin_page, self._custom_page):
             page.write_requested.connect(self._forward_write)
             self._stack.addWidget(page)
 
-        self._stack.setCurrentIndex(4)
+        self._stack.setCurrentIndex(5)
         outer.addWidget(self._stack)
 
         self._write_result_label = QLabel("")
         self._write_result_label.setStyleSheet("color: #EAB308; font-size: 10px; font-weight: 600;")
         outer.addWidget(self._write_result_label)
 
+        ota_divider = QFrame()
+        ota_divider.setFixedHeight(1)
+        ota_divider.setStyleSheet(f"background-color: {BORDER};")
+        outer.addWidget(ota_divider)
+
+        ota_title = QLabel("FIRMWARE OTA (0x34 / 0x36 / 0x37)")
+        ota_title.setStyleSheet(
+            f"color: {TEXT_SECONDARY}; font-size: 10px; font-weight: 700; letter-spacing: 1px;"
+        )
+        outer.addWidget(ota_title)
+
+        ota_desc = QLabel(
+            "Flashes a simple printk firmware into image-1 slot. "
+            "The ECU must be in Programming session with SecurityAccess unlocked."
+        )
+        ota_desc.setWordWrap(True)
+        ota_desc.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 10px;")
+        outer.addWidget(ota_desc)
+
+        ota_row = QHBoxLayout()
+        self._ota_btn = QPushButton("Start OTA")
+        self._ota_btn.setStyleSheet(_SMALL_BTN)
+        self._ota_btn.setMaximumHeight(28)
+        ota_row.addWidget(self._ota_btn)
+        ota_row.addStretch(1)
+
+        self._ota_status = QLabel("")
+        self._ota_status.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 10px;")
+        ota_row.addWidget(self._ota_status)
+        outer.addLayout(ota_row)
+
         outer.addStretch(1)
+
+        self._ota_btn.clicked.connect(self.ota_clicked.emit)
 
         self._preset_mode.clicked.connect(lambda: self._stack.setCurrentIndex(0))
         self._preset_session.clicked.connect(lambda: self._stack.setCurrentIndex(1))
         self._preset_security.clicked.connect(lambda: self._stack.setCurrentIndex(2))
         self._preset_dtc.clicked.connect(lambda: self._stack.setCurrentIndex(3))
-        self._preset_custom.clicked.connect(lambda: self._stack.setCurrentIndex(4))
+        self._preset_vin.clicked.connect(lambda: self._stack.setCurrentIndex(4))
+        self._preset_custom.clicked.connect(lambda: self._stack.setCurrentIndex(5))
 
     def _forward_write(self, did: str, data: str) -> None:
         self.write_data_clicked.emit(did, data)

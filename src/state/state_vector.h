@@ -58,6 +58,7 @@ uint8_t      ecu_state_get_fuel_level(void);
 void         ecu_state_set_fuel_level(uint8_t level);
 
 const char  *ecu_state_get_vin(void);
+void         ecu_state_set_vin(const char *vin);
 const uint8_t *ecu_state_get_mac(void);
 
 #endif

@@ -21,6 +21,15 @@ static bool uds_initialized;
 #define S3_SERVER_TIMEOUT_MS  5000
 
 static struct k_work_delayable s3_timeout_work;
+static struct k_work_delayable reboot_work;
+
+static void reboot_handler(struct k_work *work)
+{
+#ifdef CONFIG_REBOOT
+    k_sleep(K_MSEC(100));
+    sys_reboot(0);
+#endif
+}
 
 static void s3_timeout_handler(struct k_work *work)
 {
@@ -48,6 +57,7 @@ void uds_init(void)
     if (uds_initialized)
         return;
     k_work_init_delayable(&s3_timeout_work, s3_timeout_handler);
+    k_work_init_delayable(&reboot_work, reboot_handler);
     uds_initialized = true;
 }
 
@@ -557,7 +567,12 @@ static void handle_0x2E(const uint8_t *data, uint16_t len)
     }
     case DID_VIN: {
         if (payload_len < VIN_LEN) { neg_rsp(UDS_SID_WRITE_DATA_BY_IDENTIFIER, UDS_NRC_IMLOIF); return; }
-        // VIN write not implemented in this simulator
+        ecu_state_set_vin((const char *)payload);
+        rsp_len = 0;
+        resp_buf[rsp_len++] = UDS_SID_WRITE_DATA_BY_IDENTIFIER + UDS_SID_RESPONSE_BASE;
+        resp_buf[rsp_len++] = (uint8_t)(DID_VIN >> 8);
+        resp_buf[rsp_len++] = (uint8_t)(DID_VIN & 0xFF);
+        printk("[UDS] VIN written: %.17s\n", payload);
         break;
     }
     case DID_MAC: {
@@ -739,10 +754,7 @@ static void handle_0x37(const uint8_t *data, uint16_t len)
     rsp_len = 0;
     resp_buf[rsp_len++] = UDS_SID_TRANSFER_EXIT + UDS_SID_RESPONSE_BASE;
 
-#ifdef CONFIG_REBOOT
-    k_sleep(K_MSEC(100));
-    sys_reboot(0);
-#endif
+    k_work_schedule(&reboot_work, K_MSEC(500));
 #endif
 }
 
@@ -859,6 +871,9 @@ bool uds_process_request(const uds_message_t *req, uds_message_t *rsp)
         uint8_t nrc = check_security_access(sid);
         if (nrc) { neg_rsp(sid, nrc); goto out; }
     }
+
+    /* Restart S3 timer on any valid (session-allowed) request */
+    s3_start();
 
     switch (sid) {
     case UDS_SID_REQUEST_DOWNLOAD:

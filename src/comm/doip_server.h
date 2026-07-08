@@ -40,7 +40,7 @@
 #define DOIP_ECU_LOGICAL_ADDRESS    0x1000
 
 /* Routing Activation */
-#define DOIP_TCP_STACK_SIZE         4096
+#define DOIP_TCP_STACK_SIZE         8192
 #define DOIP_TCP_PRIORITY           K_PRIO_PREEMPT(5)
 
 #define DOIP_RA_RESULT_SUCCESS      0x01

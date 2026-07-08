@@ -10,6 +10,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 
@@ -224,6 +225,30 @@ class EcuWorker(QObject):
         else:
             self.transition_status.emit("Security denied", True)
 
+    def do_programming(self) -> None:
+        if not self.bridge.is_connected:
+            return
+        self.transition_status.emit("Entering Programming...", False)
+        try:
+            session_resp = self.bridge.session(2)
+            self._last_tickle_time = time.monotonic()
+        except ECUBridgeError as exc:
+            self.transition_status.emit(f"Session request failed: {exc}", True)
+            return
+        if not session_resp.ok:
+            self.transition_status.emit("Session request failed", True)
+            return
+
+        try:
+            security_resp = self.bridge.security()
+        except ECUBridgeError as exc:
+            self.transition_status.emit(f"Security denied: {exc}", True)
+            return
+        if security_resp.ok and security_resp.fields().get("SECURITY") == "1":
+            self.transition_status.emit("Unlocked (Programming session)", False)
+        else:
+            self.transition_status.emit("Security denied", True)
+
     def do_unlock(self) -> None:
         if not self.bridge.is_connected:
             return
@@ -269,6 +294,101 @@ class EcuWorker(QObject):
             self.write_data_result.emit(f"Wrote {data_hex} to 0x{did_hex}", False)
         else:
             self.write_data_result.emit(rsp.error, True)
+
+    def do_ota(self) -> None:
+        if not self.bridge.is_connected:
+            self.transition_status.emit("OTA: not connected", True)
+            return
+
+        fw_path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "../build/ota_demo/zephyr/zephyr.signed.bin",
+        )
+        fw_path = os.path.normpath(fw_path)
+        if not os.path.isfile(fw_path):
+            self.transition_status.emit(f"OTA: firmware not found", True)
+            return
+
+        self.transition_status.emit("OTA: reading firmware...", False)
+        with open(fw_path, 'rb') as f:
+            fw_data = f.read()
+        fw_size = len(fw_data)
+        print(f"[OTA] Firmware: {fw_size} bytes")
+
+        def uds(payload: list[int]) -> bytes | None:
+            try:
+                return self.bridge.send_raw_uds(bytes(payload))
+            except ECUBridgeError as exc:
+                print(f"[OTA] send failed: {exc}")
+                return None
+
+        # 1. Programming session
+        rsp = uds([0x10, 0x02])
+        if not rsp or rsp[0] != 0x50:
+            self.transition_status.emit("OTA: Programming session failed", True)
+            return
+        self.transition_status.emit("OTA: Programming OK", False)
+        self._last_tickle_time = time.monotonic()
+
+        # 2. SecurityAccess
+        rsp = uds([0x27, 0x01])
+        if not rsp or rsp[0] == 0x7F or len(rsp) < 6:
+            self.transition_status.emit("OTA: SecurityAccess failed", True)
+            return
+        seed = int.from_bytes(rsp[2:6], 'big')
+        key = (~seed) & 0xFFFFFFFF
+        rsp = uds([0x27, 0x02,
+                   (key >> 24) & 0xFF, (key >> 16) & 0xFF,
+                   (key >> 8) & 0xFF, key & 0xFF])
+        if not rsp or rsp[0] != 0x67:
+            self.transition_status.emit("OTA: SecurityAccess denied", True)
+            return
+        self.transition_status.emit("OTA: Unlocked", False)
+
+        # 3. RequestDownload
+        rsp = uds([0x34, 0x00, 0x04,
+                   (fw_size >> 24) & 0xFF, (fw_size >> 16) & 0xFF,
+                   (fw_size >> 8) & 0xFF, fw_size & 0xFF])
+        if not rsp or rsp[0] != 0x74:
+            self.transition_status.emit("OTA: RequestDownload failed", True)
+            return
+        max_block = int.from_bytes(rsp[1:5], 'big') if len(rsp) >= 5 else 512
+        self.transition_status.emit("OTA: RequestDownload accepted", False)
+
+        # 4. TransferData loop
+        seq = 1
+        chunk_size = min(512, max_block)
+        offset = 0
+        print(f"[OTA] Sending {fw_size} bytes in chunks of {chunk_size}")
+
+        while offset < fw_size:
+            chunk = fw_data[offset:offset + chunk_size]
+            rsp = uds([0x36, seq & 0xFF] + list(chunk))
+            if not rsp or rsp[0] != 0x76:
+                self.transition_status.emit(f"OTA: TransferData failed at seq={seq}", True)
+                return
+
+            seq = (seq + 1) & 0xFF
+            if seq == 0:
+                seq = 1
+            offset += len(chunk)
+
+            pct = min(100, offset * 100 // fw_size)
+            if pct % 25 == 0 or offset >= fw_size:
+                print(f"[OTA] {pct}% ({offset}/{fw_size})")
+                self.transition_status.emit(f"OTA: {pct}%", False)
+
+        print(f"[OTA] Transfer complete ({offset} bytes)")
+        self.transition_status.emit("OTA: 100%, sending TransferExit...", False)
+
+        # 5. TransferExit
+        rsp = uds([0x37])
+        if not rsp or rsp[0] != 0x77:
+            self.transition_status.emit("OTA: TransferExit failed", True)
+            return
+
+        self.transition_status.emit("OTA: Complete — ECU rebooting", False)
+        print("[OTA] TransferExit OK, ECU rebooting")
 
     @pyqtSlot()
     def do_close(self) -> None:
@@ -379,10 +499,12 @@ class MainWindow(QMainWindow):
         # UI -> Worker
         self.diagnostic_tab.default_clicked.connect(self._diag_worker.do_default)
         self.diagnostic_tab.extended_clicked.connect(self._diag_worker.do_extended)
+        self.diagnostic_tab.programming_clicked.connect(self._diag_worker.do_programming)
         self.diagnostic_tab.unlock_clicked.connect(self._diag_worker.do_unlock)
         self.diagnostic_tab.reset_clicked.connect(self._diag_worker.do_reset)
         self.diagnostic_tab.clear_dtc_clicked.connect(self._diag_worker.do_clear_dtc)
         self.diagnostic_tab.write_panel.write_data_clicked.connect(self._diag_worker.do_write_data)
+        self.diagnostic_tab.write_panel.ota_clicked.connect(self._diag_worker.do_ota)
 
         self._diag_thread.start()
 

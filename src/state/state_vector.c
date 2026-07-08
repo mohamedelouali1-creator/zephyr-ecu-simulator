@@ -215,6 +215,14 @@ const char *ecu_state_get_vin(void)
     return ecu_data.vin;
 }
 
+void ecu_state_set_vin(const char *vin)
+{
+    k_mutex_lock(&ecu_state_mutex, K_FOREVER);
+    memcpy(ecu_data.vin, vin, VIN_LEN);
+    ecu_data.vin[VIN_LEN] = '\0';
+    k_mutex_unlock(&ecu_state_mutex);
+}
+
 const uint8_t *ecu_state_get_mac(void)
 {
     return ecu_data.mac;

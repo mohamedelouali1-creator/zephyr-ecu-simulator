@@ -75,6 +75,8 @@ class EngineState:
     session: int = 0x01
     security: int = 0
 
+    vin: str = ""
+
     valid: bool = False
 
     @property
@@ -103,6 +105,7 @@ class EngineState:
             brake=_to_float(raw, "BRAKE"),
             session=_to_int(raw, "SESSION"),
             security=_to_int(raw, "SECURITY"),
+            vin=raw.get("VIN", "").strip(),
             valid=True,
         )
 

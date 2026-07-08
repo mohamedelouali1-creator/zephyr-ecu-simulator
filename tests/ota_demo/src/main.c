@@ -3,8 +3,8 @@
 
 void main(void)
 {
-    printk("MSG\n");
-    printk("OTA_1 demo firmware running!\n");
+    printk("Slaoui was here !\n");
+    printk("OTA 01 demo firmware running!\n");
 
     while (1) {
         k_sleep(K_FOREVER);

@@ -36,6 +36,11 @@ static void print_ecu_state(void)
     printk("Thr: %u%% | Brk: %u%% | Mode: %s | Session: 0x%02X (%s) | Security: %s\n",
            throttle, brake, mode_str, session, session_str, security ? "UNLOCKED" : "LOCKED");
     printk("Oil: %.1fbar | Fuel: %u%%\n", oil, fuel);
+
+    const char *vin = ecu_state_get_vin();
+    const uint8_t *mac = ecu_state_get_mac();
+    printk("VIN: %.17s | MAC: %02X:%02X:%02X:%02X:%02X:%02X\n",
+           vin, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 }
 
 /* ------------------------------------------------------------------

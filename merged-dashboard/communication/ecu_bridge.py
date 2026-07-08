@@ -19,7 +19,7 @@ TESTER_ADDR = 0x0E00
 
 DEFAULT_TIMEOUT = 3.0
 
-_DEBUG = True
+_DEBUG = False
 
 
 def _dbg(msg: str) -> None:
@@ -83,6 +83,8 @@ DID_OIL_PRESSURE    = 0x2007
 DID_FUEL_LEVEL      = 0x2008
 DID_GEAR            = 0x2009
 DID_DTC_STATUS      = 0x200A
+DID_VIN             = 0xF190
+DID_MAC             = 0xF1A0
 
 _DID_ALL = [
     ("RPM",       DID_ENGINE_RPM,     2,   "uint16"),
@@ -94,6 +96,7 @@ _DID_ALL = [
     ("OIL_PRESS", DID_OIL_PRESSURE,   4,   "float"),
     ("FUEL",      DID_FUEL_LEVEL,     1,   "uint8"),
     ("GEAR",      DID_GEAR,           1,   "uint8"),
+    ("VIN",       DID_VIN,            17,  "string"),
 ]
 
 
@@ -226,6 +229,10 @@ class ECUBridge:
                 val = struct.unpack('>f', data[:4])[0]
                 fields[name] = f"{val:.1f}"
                 _dbg(f"  DID 0x{did:04X} ({name}) = {val:.1f}")
+            elif ftype == "string" and len(data) > 0:
+                val = data.decode("ascii", errors="replace").strip("\x00")
+                fields[name] = val
+                _dbg(f"  DID 0x{did:04X} ({name}) = {val}")
             else:
                 fields[name] = data.hex()
                 _dbg(f"  DID 0x{did:04X} ({name}) = raw {data.hex()}")
@@ -244,6 +251,7 @@ class ECUBridge:
         fields.setdefault("GEAR", "0")
         fields.setdefault("THROTTLE", "0")
         fields.setdefault("BRAKE", "0")
+        fields.setdefault("VIN", "")
 
         data_str = " ".join(f"{k}={v}" for k, v in fields.items())
         _dbg(f"read_all result: {data_str}")
@@ -386,3 +394,7 @@ class ECUBridge:
             _dbg(f"tickle failed: {exc}")
             return ECUResponse(ok=False, error="tickle failed")
         return ECUResponse(ok=True, data="")
+
+    def send_raw_uds(self, data: bytes | list[int]) -> bytes:
+        """Send raw UDS bytes via DoIP and return the response payload."""
+        return self._send_uds(data)

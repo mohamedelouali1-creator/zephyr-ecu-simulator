@@ -112,6 +112,7 @@ class StatusBar(QFrame):
 class DiagnosticTab(QWidget):
     default_clicked = pyqtSignal()
     extended_clicked = pyqtSignal()
+    programming_clicked = pyqtSignal()
     unlock_clicked = pyqtSignal()
     reset_clicked = pyqtSignal()
     clear_dtc_clicked = pyqtSignal()
@@ -222,6 +223,7 @@ class DiagnosticTab(QWidget):
 
         self.system_panel.default_clicked.connect(self.default_clicked.emit)
         self.system_panel.extended_clicked.connect(self.extended_clicked.emit)
+        self.system_panel.programming_clicked.connect(self.programming_clicked.emit)
         self.system_panel.unlock_clicked.connect(self.unlock_clicked.emit)
         self.system_panel.reset_clicked.connect(self.reset_clicked.emit)
         self.system_panel.clear_dtc_clicked.connect(self.clear_dtc_clicked.emit)
