@@ -7,6 +7,10 @@
 #ifdef CONFIG_REBOOT
 #include <zephyr/sys/reboot.h>
 #endif
+#ifdef CONFIG_IMG_MANAGER
+#include <zephyr/dfu/flash_img.h>
+#include <zephyr/dfu/mcuboot.h>
+#endif
 
 static uint8_t resp_buf[UDS_MAX_RESPONSE_SIZE];
 static uint16_t rsp_len;
@@ -586,6 +590,163 @@ static void handle_0x2E(const uint8_t *data, uint16_t len)
 }
 
 /* =================================================================
+ * OTA state
+ * ================================================================ */
+#ifdef CONFIG_IMG_MANAGER
+static struct flash_img_context ota_ctx;
+static bool ota_in_progress;
+static uint8_t ota_seq_counter;
+#endif
+
+/* =================================================================
+ * 0x34 – RequestDownload
+ * Request : 34 [dataFormatIdentifier=1] [memoryAddressLen+memorySizeLen=1]
+ *           [memoryAddress=0] [memorySize=4]
+ * Response: 74 [maxNumberOfBlockLength=4]
+ * ================================================================ */
+static void handle_0x34(const uint8_t *data, uint16_t len)
+{
+#ifndef CONFIG_IMG_MANAGER
+    neg_rsp(UDS_SID_REQUEST_DOWNLOAD, UDS_NRC_UPLOADDOWNLOAD_NOT_ACCEPTED);
+    return;
+#else
+    if (len < 6) { neg_rsp(UDS_SID_REQUEST_DOWNLOAD, UDS_NRC_IMLOIF); return; }
+
+    uint8_t dfi = data[0];
+    if (dfi != 0x00) {
+        neg_rsp(UDS_SID_REQUEST_DOWNLOAD, UDS_NRC_UPLOADDOWNLOAD_NOT_ACCEPTED);
+        return;
+    }
+
+    uint8_t addr_len = (data[1] >> 4) & 0x0F;
+    uint8_t size_len = data[1] & 0x0F;
+    (void)addr_len;
+
+    if (size_len != 4) {
+        neg_rsp(UDS_SID_REQUEST_DOWNLOAD, UDS_NRC_UPLOADDOWNLOAD_NOT_ACCEPTED);
+        return;
+    }
+
+    int ret = flash_img_init(&ota_ctx);
+    if (ret != 0) {
+        printk("[UDS] flash_img_init failed: %d\n", ret);
+        neg_rsp(UDS_SID_REQUEST_DOWNLOAD, UDS_NRC_GENERAL_PROGRAMMING_FAILURE);
+        return;
+    }
+
+    ota_in_progress = true;
+    ota_seq_counter = 1;
+
+    printk("[UDS] RequestDownload accepted\n");
+
+    uint32_t max_block = CONFIG_IMG_BLOCK_BUF_SIZE;
+    rsp_len = 0;
+    resp_buf[rsp_len++] = UDS_SID_REQUEST_DOWNLOAD + UDS_SID_RESPONSE_BASE;
+    resp_buf[rsp_len++] = (uint8_t)(max_block >> 24);
+    resp_buf[rsp_len++] = (uint8_t)(max_block >> 16);
+    resp_buf[rsp_len++] = (uint8_t)(max_block >> 8);
+    resp_buf[rsp_len++] = (uint8_t)(max_block);
+#endif
+}
+
+/* =================================================================
+ * 0x36 – TransferData
+ * Request : 36 [blockSequenceCounter=1] [data...]
+ * Response: 76 [blockSequenceCounter]
+ * ================================================================ */
+static void handle_0x36(const uint8_t *data, uint16_t len)
+{
+#ifndef CONFIG_IMG_MANAGER
+    neg_rsp(UDS_SID_TRANSFER_DATA, UDS_NRC_UPLOADDOWNLOAD_NOT_ACCEPTED);
+    return;
+#else
+    if (!ota_in_progress) {
+        neg_rsp(UDS_SID_TRANSFER_DATA, UDS_NRC_UPLOADDOWNLOAD_NOT_ACCEPTED);
+        return;
+    }
+
+    if (len < 2) { neg_rsp(UDS_SID_TRANSFER_DATA, UDS_NRC_IMLOIF); return; }
+
+    uint8_t seq = data[0];
+    if (seq != ota_seq_counter) {
+        printk("[UDS] TransferData seq mismatch: got %d, expected %d\n", seq, ota_seq_counter);
+        neg_rsp(UDS_SID_TRANSFER_DATA, UDS_NRC_WRONG_BLOCK_SEQUENCE_COUNTER);
+        return;
+    }
+
+    const uint8_t *payload = data + 1;
+    uint16_t payload_len = len - 1;
+
+    bool flush = (payload_len == 0);
+    int ret = flash_img_buffered_write(&ota_ctx, payload, payload_len, flush);
+    if (ret != 0) {
+        printk("[UDS] flash_img_buffered_write failed: %d\n", ret);
+        ota_in_progress = false;
+        neg_rsp(UDS_SID_TRANSFER_DATA, UDS_NRC_GENERAL_PROGRAMMING_FAILURE);
+        return;
+    }
+
+    ota_seq_counter++;
+    if (ota_seq_counter == 0) {
+        ota_seq_counter = 1;
+    }
+
+    rsp_len = 0;
+    resp_buf[rsp_len++] = UDS_SID_TRANSFER_DATA + UDS_SID_RESPONSE_BASE;
+    resp_buf[rsp_len++] = seq;
+#endif
+}
+
+/* =================================================================
+ * 0x37 – TransferExit
+ * Request : 37
+ * Response: 77
+ * ================================================================ */
+static void handle_0x37(const uint8_t *data, uint16_t len)
+{
+#ifndef CONFIG_IMG_MANAGER
+    neg_rsp(UDS_SID_TRANSFER_EXIT, UDS_NRC_UPLOADDOWNLOAD_NOT_ACCEPTED);
+    return;
+#else
+    (void)data;
+    (void)len;
+
+    if (!ota_in_progress) {
+        neg_rsp(UDS_SID_TRANSFER_EXIT, UDS_NRC_UPLOADDOWNLOAD_NOT_ACCEPTED);
+        return;
+    }
+
+    int ret = flash_img_buffered_write(&ota_ctx, NULL, 0, true);
+    if (ret != 0) {
+        printk("[UDS] TransferExit flush failed: %d\n", ret);
+        ota_in_progress = false;
+        neg_rsp(UDS_SID_TRANSFER_EXIT, UDS_NRC_GENERAL_PROGRAMMING_FAILURE);
+        return;
+    }
+
+    size_t written = flash_img_bytes_written(&ota_ctx);
+    printk("[UDS] TransferExit: %zu bytes written to slot\n", written);
+
+    ret = boot_request_upgrade(BOOT_UPGRADE_PERMANENT);
+    if (ret != 0) {
+        printk("[UDS] boot_request_upgrade failed: %d\n", ret);
+    } else {
+        printk("[UDS] Upgrade requested, rebooting...\n");
+    }
+
+    ota_in_progress = false;
+
+    rsp_len = 0;
+    resp_buf[rsp_len++] = UDS_SID_TRANSFER_EXIT + UDS_SID_RESPONSE_BASE;
+
+#ifdef CONFIG_REBOOT
+    k_sleep(K_MSEC(100));
+    sys_reboot(0);
+#endif
+#endif
+}
+
+/* =================================================================
  * 0x3E – TesterPresent
  * Request : 3E [subFunction=0x00 | 0x80]
  * Response: 7E [subFunction]  (omitted if suppressBit set)
@@ -638,6 +799,9 @@ static uint8_t check_session_access(uint8_t sid)
         case UDS_SID_TESTER_PRESENT:
         case UDS_SID_SECURITY_ACCESS:
         case UDS_SID_WRITE_DATA_BY_IDENTIFIER:
+        case UDS_SID_REQUEST_DOWNLOAD:
+        case UDS_SID_TRANSFER_DATA:
+        case UDS_SID_TRANSFER_EXIT:
             return 0;
         default:
             return UDS_NRC_SNS;
@@ -656,6 +820,9 @@ static uint8_t check_security_access(uint8_t sid)
     case UDS_SID_ECU_RESET:
     case UDS_SID_CLEAR_DIAGNOSTIC_INFO:
     case UDS_SID_WRITE_DATA_BY_IDENTIFIER:
+    case UDS_SID_REQUEST_DOWNLOAD:
+    case UDS_SID_TRANSFER_DATA:
+    case UDS_SID_TRANSFER_EXIT:
         return UDS_NRC_SAD;
     default:
         return 0;
@@ -694,6 +861,15 @@ bool uds_process_request(const uds_message_t *req, uds_message_t *rsp)
     }
 
     switch (sid) {
+    case UDS_SID_REQUEST_DOWNLOAD:
+        handle_0x34(req->data + 1, req->len - 1);
+        break;
+    case UDS_SID_TRANSFER_DATA:
+        handle_0x36(req->data + 1, req->len - 1);
+        break;
+    case UDS_SID_TRANSFER_EXIT:
+        handle_0x37(req->data + 1, req->len - 1);
+        break;
     case UDS_SID_TESTER_PRESENT:
         handle_0x3E(req->data + 1, req->len - 1);
         break;

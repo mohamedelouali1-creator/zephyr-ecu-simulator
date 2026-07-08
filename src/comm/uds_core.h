@@ -22,6 +22,9 @@ bool uds_process_request(const uds_message_t *req, uds_message_t *rsp);
 #define UDS_SID_READ_DATA_BY_IDENTIFIER      0x22
 #define UDS_SID_SECURITY_ACCESS              0x27
 #define UDS_SID_TESTER_PRESENT               0x3E
+#define UDS_SID_REQUEST_DOWNLOAD             0x34
+#define UDS_SID_TRANSFER_DATA                0x36
+#define UDS_SID_TRANSFER_EXIT                0x37
 #define UDS_SID_WRITE_DATA_BY_IDENTIFIER     0x2E
 #define UDS_SID_RESPONSE_BASE                0x40
 
@@ -39,6 +42,9 @@ bool uds_process_request(const uds_message_t *req, uds_message_t *rsp);
 #define UDS_NRC_ROOR                         0x31
 #define UDS_NRC_SAD                          0x33
 #define UDS_NRC_SFNSIAS                      0x7E
+#define UDS_NRC_UPLOADDOWNLOAD_NOT_ACCEPTED  0x70
+#define UDS_NRC_GENERAL_PROGRAMMING_FAILURE  0x72
+#define UDS_NRC_WRONG_BLOCK_SEQUENCE_COUNTER 0x73
 
 #define UDS_SESSION_DEFAULT                  0x01
 #define UDS_SESSION_PROGRAMMING              0x02
