@@ -727,7 +727,7 @@ static void handle_0x37(const uint8_t *data, uint16_t len)
     size_t written = flash_img_bytes_written(&ota_ctx);
     printk("[UDS] TransferExit: %zu bytes written to slot\n", written);
 
-    ret = boot_request_upgrade(BOOT_UPGRADE_PERMANENT);
+    ret = boot_request_upgrade(BOOT_UPGRADE_TEST);
     if (ret != 0) {
         printk("[UDS] boot_request_upgrade failed: %d\n", ret);
     } else {
