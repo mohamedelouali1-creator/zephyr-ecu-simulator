@@ -50,6 +50,25 @@ static const float gear_ratios[7] = {
 #define ENGINE_BRAKE_COEFF   0.010f    /* Nm/(RPM) - frein moteur quand accélérateur relâché */
 #define ENGINE_FRICTION      0.008f    /* Nm/(RPM) - frottements internes moteur */
 
+/* Cartographie de changement de rapport variable selon le throttle */
+static float get_upshift_rpm(float throttle)
+{
+    if (throttle < 20.0f) return 1800.0f;
+    if (throttle < 40.0f) return 2000.0f + (throttle - 20.0f) * 25.0f;
+    if (throttle < 70.0f) return 2500.0f + (throttle - 40.0f) * 33.0f;
+    return 3500.0f + (throttle - 70.0f) * 50.0f;
+}
+
+/* Inertie effective incluant la masse véhicule réfléchie */
+static float effective_inertia(uint8_t gear)
+{
+    if (gear < 1 || gear > MAX_GEARS) return ENGINE_INERTIA;
+    float reflected = (VEHICLE_MASS * WHEEL_RADIUS * WHEEL_RADIUS)
+                    / (gear_ratios[gear] * gear_ratios[gear]
+                    * FINAL_DRIVE_RATIO * FINAL_DRIVE_RATIO);
+    return ENGINE_INERTIA + reflected;
+}
+
 /* PID régulation de ralenti - cible 750 RPM, agit sur le couple moteur */
 #define IDLE_TARGET_RPM      750.0f
 #define IDLE_THROTTLE_THRESH 5.0f      /* % seuil pour activation du PID */
@@ -131,19 +150,32 @@ static float fan_pid_prev_error = 0.0f;
 
 static float torque_shape(float rpm)
 {
-    if (rpm <= 800.0f)  return 0.10f;
-    if (rpm <= 2200.0f) return 0.10f + 0.90f * (rpm - 800.0f) / (2200.0f - 800.0f);
+    if (rpm <= 800.0f)  return 0.30f;
+    if (rpm <= 2200.0f) return 0.30f + 0.70f * (rpm - 800.0f) / (2200.0f - 800.0f);
     if (rpm <= 2500.0f) return 1.0f;
     if (rpm <= 4000.0f) return 1.0f - 0.30f * (rpm - 2500.0f) / (4000.0f - 2500.0f);
     if (rpm <= 5000.0f) return 0.70f - 0.25f * (rpm - 4000.0f) / (5000.0f - 4000.0f);
     return 0.45f;
 }
 
+static float throttle_to_torque_factor(float throttle)
+{
+    float n = throttle / 100.0f;
+    // 35% pédale → 17.6% couple (équilibre ~77 km/h en 4ᵉ)
+    // 100% → 100% (220 km/h)
+    // f = n^k avec k = log(0.176)/log(0.35) ≈ 1.7
+    // Approximation polynomiale : n^(1.7) ≈ n² × (1/n^0.3)
+    // Simplifié par deux segments linéaires :
+    if (n <= 0.35f)
+        return n * (0.176f / 0.35f);
+    return 0.176f + (n - 0.35f) * (1.0f - 0.176f) / 0.65f;
+}
+
 static float compute_engine_torque(float rpm, float throttle)
 {
     if (rpm < 1.0f) rpm = RPM_IDLE;
     float shape = torque_shape(rpm);
-    return MAX_ENGINE_TORQUE * (throttle / 100.0f) * shape;
+    return MAX_ENGINE_TORQUE * throttle_to_torque_factor(throttle) * shape;
 }
 
 /* ==================================================================
@@ -439,7 +471,8 @@ static void engine_thread_entry(void *arg1, void *arg2, void *arg3)
 
                 /* Étape 4 : Couple net et accélération angulaire */
                 float net_torque = engine_torque - load_torque;
-                float alpha = net_torque / ENGINE_INERTIA;
+                float inertia = effective_inertia(current_gear);
+                float alpha = net_torque / inertia;
 
                 /* Mise à jour du régime : α (rad/s²) → ΔRPM */
                 current_rpm += alpha * DT * (60.0f / (2.0f * 3.14159f));
@@ -456,7 +489,8 @@ static void engine_thread_entry(void *arg1, void *arg2, void *arg3)
             /* --- Gestion des rapports de boîte (adaptée aux nouveaux ratios) --- */
             if (gear_cooldown > 0) gear_cooldown--;
             if (!rpm_trouble_active && gear_cooldown == 0) {
-                if (current_rpm > UPSHIFT_RPM && current_gear < MAX_GEARS) {
+                float upshift_rpm = get_upshift_rpm(effective_throttle);
+                if (current_rpm > upshift_rpm && current_gear < MAX_GEARS) {
                     float speed_before = rpm_to_speed(current_rpm, current_gear);
                     current_gear++;
                     current_rpm = speed_to_rpm(speed_before, current_gear);
