@@ -23,6 +23,9 @@ BORDER = "#2A2C30"
 PANEL_BG = "#18191C"
 ACCENT = "#3B82F6"
 
+WIFI_SSID_MAX = 32
+WIFI_PSK_MAX = 64
+
 SESSION_COLORS = {
     "DEFAULT": "#9AA0A6",
     "EXTENDED": "#22C55E",
@@ -453,6 +456,123 @@ class _VINBuilder(_BaseBuilder):
         self.write_requested.emit(self.DID, hex_str)
 
 
+class _WiFiBuilder(_BaseBuilder):
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._layout.addWidget(_section_label("WiFi Configuration"))
+
+        # SSID
+        ssid_row = QHBoxLayout()
+        ssid_row.setSpacing(6)
+        ssid_label = QLabel("SSID:")
+        ssid_label.setStyleSheet(f"color: {TEXT_PRIMARY}; font-size: 11px; font-weight: 600;")
+        ssid_row.addWidget(ssid_label)
+        self._ssid_input = QLineEdit()
+        self._ssid_input.setPlaceholderText("WiFi network name")
+        self._ssid_input.setStyleSheet(
+            f"""
+            QLineEdit {{
+                background-color: #202226; color: {TEXT_PRIMARY};
+                border: 1px solid {BORDER}; border-radius: 6px;
+                padding: 6px 10px; font-size: 12px; font-weight: 600;
+                font-family: monospace;
+            }}
+            QLineEdit:focus {{ border-color: {ACCENT}; }}
+            """
+        )
+        self._ssid_input.setMaxLength(WIFI_SSID_MAX)
+        ssid_row.addWidget(self._ssid_input, 1)
+        self._layout.addLayout(ssid_row)
+
+        # PSK
+        psk_row = QHBoxLayout()
+        psk_row.setSpacing(6)
+        psk_label = QLabel("PSK:")
+        psk_label.setStyleSheet(f"color: {TEXT_PRIMARY}; font-size: 11px; font-weight: 600;")
+        psk_row.addWidget(psk_label)
+        self._psk_input = QLineEdit()
+        self._psk_input.setPlaceholderText("WiFi password")
+        self._psk_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self._psk_input.setStyleSheet(
+            f"""
+            QLineEdit {{
+                background-color: #202226; color: {TEXT_PRIMARY};
+                border: 1px solid {BORDER}; border-radius: 6px;
+                padding: 6px 10px; font-size: 12px; font-weight: 600;
+                font-family: monospace;
+            }}
+            QLineEdit:focus {{ border-color: {ACCENT}; }}
+            """
+        )
+        self._psk_input.setMaxLength(WIFI_PSK_MAX)
+        psk_row.addWidget(self._psk_input, 1)
+        self._layout.addLayout(psk_row)
+
+        # Buttons
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(6)
+
+        self._write_ssid = QPushButton("Write SSID")
+        self._write_ssid.setStyleSheet(_SMALL_BTN)
+        self._write_ssid.setMaximumHeight(26)
+        btn_row.addWidget(self._write_ssid)
+
+        self._write_psk = QPushButton("Write PSK")
+        self._write_psk.setStyleSheet(_SMALL_BTN)
+        self._write_psk.setMaximumHeight(26)
+        btn_row.addWidget(self._write_psk)
+
+        self._write_both = QPushButton("Write Both")
+        self._write_both.setStyleSheet(_SMALL_BTN)
+        self._write_both.setMaximumHeight(26)
+        btn_row.addWidget(self._write_both)
+
+        btn_row.addStretch(1)
+        self._layout.addLayout(btn_row)
+
+        self._preview = QLabel("")
+        self._preview.setStyleSheet(f"color: #9AA0A6; font-size: 10px; font-family: monospace;")
+        self._layout.addWidget(self._preview)
+
+        self._ssid_input.textChanged.connect(self._refresh)
+        self._psk_input.textChanged.connect(self._refresh)
+        self._write_ssid.clicked.connect(self._do_write_ssid)
+        self._write_psk.clicked.connect(self._do_write_psk)
+        self._write_both.clicked.connect(self._do_write_both)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        ssid = self._ssid_input.text().strip()
+        psk = self._psk_input.text().strip()
+        lines = []
+        if ssid:
+            hex_ssid = ssid.encode("ascii", errors="replace").hex().upper()
+            lines.append(f"0x2E F1 B0 ... = F1B0{hex_ssid}")
+        if psk:
+            hex_psk = psk.encode("ascii", errors="replace").hex().upper()
+            lines.append(f"0x2E F1 B1 ... = F1B1{hex_psk}")
+        self._preview.setText("\n".join(lines) if lines else "Enter SSID and/or PSK")
+
+    def _do_write_ssid(self) -> None:
+        ssid = self._ssid_input.text().strip()
+        if not ssid:
+            return
+        hex_str = ssid.encode("ascii", errors="replace").hex()
+        self.write_requested.emit("F1B0", hex_str)
+
+    def _do_write_psk(self) -> None:
+        psk = self._psk_input.text().strip()
+        if not psk:
+            return
+        hex_str = psk.encode("ascii", errors="replace").hex()
+        self.write_requested.emit("F1B1", hex_str)
+
+    def _do_write_both(self) -> None:
+        self._do_write_ssid()
+        self._do_write_psk()
+
+
 class _DTCBuilder(_BaseBuilder):
 
     def __init__(self, parent: QWidget | None = None):
@@ -621,9 +741,10 @@ class WriteDataPanel(QFrame):
         self._preset_security = QPushButton("Security")
         self._preset_dtc = QPushButton("DTC Status")
         self._preset_vin = QPushButton("VIN")
+        self._preset_wifi = QPushButton("WiFi")
         self._preset_custom = QPushButton("Custom")
         for btn in (self._preset_mode, self._preset_session, self._preset_security,
-                    self._preset_dtc, self._preset_vin, self._preset_custom):
+                    self._preset_dtc, self._preset_vin, self._preset_wifi, self._preset_custom):
             btn.setStyleSheet(_SMALL_BTN)
             btn.setMaximumHeight(28)
             presets_row.addWidget(btn)
@@ -635,14 +756,15 @@ class WriteDataPanel(QFrame):
         self._security_page = _SecurityBuilder()
         self._dtc_page = _DTCBuilder()
         self._vin_page = _VINBuilder()
+        self._wifi_page = _WiFiBuilder()
         self._custom_page = _CustomBuilder()
 
         for page in (self._mode_page, self._session_page, self._security_page,
-                     self._dtc_page, self._vin_page, self._custom_page):
+                     self._dtc_page, self._vin_page, self._wifi_page, self._custom_page):
             page.write_requested.connect(self._forward_write)
             self._stack.addWidget(page)
 
-        self._stack.setCurrentIndex(5)
+        self._stack.setCurrentIndex(6)
         outer.addWidget(self._stack)
 
         self._write_result_label = QLabel("")
@@ -689,7 +811,8 @@ class WriteDataPanel(QFrame):
         self._preset_security.clicked.connect(lambda: self._stack.setCurrentIndex(2))
         self._preset_dtc.clicked.connect(lambda: self._stack.setCurrentIndex(3))
         self._preset_vin.clicked.connect(lambda: self._stack.setCurrentIndex(4))
-        self._preset_custom.clicked.connect(lambda: self._stack.setCurrentIndex(5))
+        self._preset_wifi.clicked.connect(lambda: self._stack.setCurrentIndex(5))
+        self._preset_custom.clicked.connect(lambda: self._stack.setCurrentIndex(6))
 
     def _forward_write(self, did: str, data: str) -> None:
         self.write_data_clicked.emit(did, data)

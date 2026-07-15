@@ -39,7 +39,7 @@ TIMEOUT = 5.0
 MAX_BLOCK_SIZE = 512  # matches CONFIG_IMG_BLOCK_BUF_SIZE
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_FW = os.path.join(_SCRIPT_DIR, "../../../build/ota_demo/zephyr/zephyr.signed.bin")
+DEFAULT_FW = os.path.join(_SCRIPT_DIR, "../../../tools/ota/ota_demo_v01.signed.bin")
 
 _PASS = "\033[92mPASS\033[0m"
 _FAIL = "\033[91mFAIL\033[0m"

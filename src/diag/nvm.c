@@ -9,6 +9,8 @@
 #define NVS_DTC_COUNT_ID   2
 #define NVS_FFM_TABLE_ID   3
 #define NVS_FFM_COUNT_ID   4
+#define NVS_WIFI_SSID_ID   5
+#define NVS_WIFI_PSK_ID    6
 
 typedef struct {
     uint32_t dtc_code;
@@ -156,4 +158,50 @@ void nvm_erase_all(void)
     nvs_delete(&dtc_fs, NVS_FFM_TABLE_ID);
     nvs_delete(&dtc_fs, NVS_FFM_COUNT_ID);
     printk("[NVM] Flash DTC/FFM storage erased\n");
+}
+
+void nvm_save_wifi_ssid(const char *ssid)
+{
+    if (!nvs_ready || !ssid) return;
+    uint8_t len = strlen(ssid);
+    if (len >= WIFI_SSID_MAX) len = WIFI_SSID_MAX - 1;
+    nvs_write(&dtc_fs, NVS_WIFI_SSID_ID, &len, sizeof(len));
+    nvs_write(&dtc_fs, NVS_WIFI_SSID_ID + 100, ssid, len);
+    printk("[NVM] WiFi SSID saved (len=%u)\n", len);
+}
+
+uint8_t nvm_load_wifi_ssid(char *buf, uint8_t max_len)
+{
+    if (!nvs_ready || !buf || max_len == 0) return 0;
+    uint8_t len = 0;
+    if (nvs_read(&dtc_fs, NVS_WIFI_SSID_ID, &len, sizeof(len)) <= 0)
+        return 0;
+    if (len == 0 || len >= max_len) return 0;
+    if (nvs_read(&dtc_fs, NVS_WIFI_SSID_ID + 100, buf, len) <= 0)
+        return 0;
+    buf[len] = '\0';
+    return len;
+}
+
+void nvm_save_wifi_psk(const char *psk)
+{
+    if (!nvs_ready || !psk) return;
+    uint8_t len = strlen(psk);
+    if (len >= WIFI_PSK_MAX) len = WIFI_PSK_MAX - 1;
+    nvs_write(&dtc_fs, NVS_WIFI_PSK_ID, &len, sizeof(len));
+    nvs_write(&dtc_fs, NVS_WIFI_PSK_ID + 100, psk, len);
+    printk("[NVM] WiFi PSK saved (len=%u)\n", len);
+}
+
+uint8_t nvm_load_wifi_psk(char *buf, uint8_t max_len)
+{
+    if (!nvs_ready || !buf || max_len == 0) return 0;
+    uint8_t len = 0;
+    if (nvs_read(&dtc_fs, NVS_WIFI_PSK_ID, &len, sizeof(len)) <= 0)
+        return 0;
+    if (len == 0 || len >= max_len) return 0;
+    if (nvs_read(&dtc_fs, NVS_WIFI_PSK_ID + 100, buf, len) <= 0)
+        return 0;
+    buf[len] = '\0';
+    return len;
 }

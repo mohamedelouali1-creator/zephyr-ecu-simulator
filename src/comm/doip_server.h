@@ -39,7 +39,7 @@
 /* Adresse logique ECU */
 #define DOIP_ECU_LOGICAL_ADDRESS    0x1000
 
-/* Routing Activation */
+/* Taille des piles threads */
 #define DOIP_TCP_STACK_SIZE         8192
 #define DOIP_TCP_PRIORITY           K_PRIO_PREEMPT(5)
 
@@ -49,10 +49,6 @@
 #define DOIP_RA_REQ_PAYLOAD_LEN     10  /* SA(2) + reserved(4) + OEM(4) */
 #define DOIP_RA_RSP_PAYLOAD_LEN     12  /* SA(2) + TA(2) + result(1) + reserved(7) */
 #define DOIP_DIAG_MSG_PAYLOAD_MIN   4   /* SA(2) + TA(2) */
-
-/* Taille des piles threads */
-#define DOIP_UDP_STACK_SIZE         2048
-#define DOIP_UDP_PRIORITY           K_PRIO_PREEMPT(6)
 
 // *  DoIP Header (8 bytes, Big-Endian on wire)
 typedef struct __attribute__((packed)) {

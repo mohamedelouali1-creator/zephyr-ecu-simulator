@@ -4,6 +4,7 @@ import socket
 import struct
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 DOIP_PORT = 13400
@@ -19,14 +20,51 @@ TESTER_ADDR = 0x0E00
 
 DEFAULT_TIMEOUT = 3.0
 
-_DEBUG = False
+_DEBUG = True
+
+_log_callback: Callable[[str], None] | None = None
+
+
+def set_log_callback(cb: Callable[[str], None] | None) -> None:
+    global _log_callback
+    _log_callback = cb
 
 
 def _dbg(msg: str) -> None:
-    if _DEBUG:
-        t = time.time()
-        ts = f"{time.strftime('%H:%M:%S', time.localtime(t))}.{int((t - int(t)) * 1000):03d}"
-        print(f"[{ts}] [DoIP] {msg}")
+    if not _DEBUG:
+        return
+    t = time.time()
+    ts = f"{time.strftime('%H:%M:%S', time.localtime(t))}.{int((t - int(t)) * 1000):03d}"
+    line = f"[{ts}] [DoIP] {msg}"
+    print(line)
+    if _log_callback:
+        _log_callback(line)
+
+
+def doip_discover(timeout: float = 2.0) -> str | None:
+    """Send DoIP Vehicle Identification Request (0x0001) via UDP broadcast
+    on port 13400, return the IP address of the first ECU that responds
+    with a Vehicle Announcement (0x0004), or None if no response."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    sock.settimeout(timeout)
+    req = _build_header(0x0001, 0)
+    try:
+        sock.sendto(req, ('255.255.255.255', DOIP_PORT))
+        data, addr = sock.recvfrom(1024)
+        if len(data) >= 8:
+            _, _, ptype, _ = struct.unpack('!BBHI', data[:8])
+            if ptype == 0x0004:
+                _dbg(f"Discovered ECU at {addr[0]}")
+                return addr[0]
+        _dbg(f"Unexpected response type 0x{ptype:04X} from {addr[0]}")
+    except socket.timeout:
+        _dbg("Discovery: no ECU responded")
+    except OSError as exc:
+        _dbg(f"Discovery error: {exc}")
+    finally:
+        sock.close()
+    return None
 
 
 def _build_header(ptype: int, plen: int) -> bytes:
@@ -35,18 +73,26 @@ def _build_header(ptype: int, plen: int) -> bytes:
 
 def _recv_doip(sock: socket.socket, timeout: float) -> tuple[int, int, bytes]:
     sock.settimeout(timeout)
-    hdr = sock.recv(8)
-    if len(hdr) < 8:
-        return 0, 0, b''
+    hdr = b''
+    while len(hdr) < 8:
+        chunk = sock.recv(8 - len(hdr))
+        if not chunk:
+            _dbg(f"_recv_doip: connection closed while reading header (got {len(hdr)}/8 bytes)")
+            return 0, 0, b''
+        hdr += chunk
     ver, inv, ptype, plen = struct.unpack('!BBHI', hdr)
     if ver != PROTO_VER or inv != ((~PROTO_VER) & 0xFF):
         _dbg(f"WARN: header version mismatch ver=0x{ver:02X} inv=0x{inv:02X}")
+    _dbg(f"RX header: pt=0x{ptype:04X} plen={plen}")
     payload = b''
     while len(payload) < plen:
         chunk = sock.recv(plen - len(payload))
         if not chunk:
+            _dbg(f"_recv_doip: connection closed while reading payload (got {len(payload)}/{plen} bytes)")
             break
         payload += chunk
+    hex_str = " ".join(f"{b:02X}" for b in payload[:64])
+    _dbg(f"RX payload [{len(payload)}]: {hex_str}{'...' if len(payload) > 64 else ''}")
     return ptype, plen, payload
 
 

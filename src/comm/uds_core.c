@@ -1,5 +1,6 @@
 #include "uds_core.h"
 #include "../diag/dem.h"
+#include "../diag/nvm.h"
 #include "../state/state_vector.h"
 #include <string.h>
 #include <zephyr/sys/printk.h>
@@ -462,6 +463,22 @@ static void handle_0x22(const uint8_t *data, uint16_t len)
             resp_buf[rsp_len++] = mac[i];
         break;
     }
+    case DID_WIFI_SSID: {
+        char buf[WIFI_SSID_MAX] = {0};
+        if (nvm_load_wifi_ssid(buf, sizeof(buf)) > 0) {
+            for (uint8_t i = 0; buf[i] && i < sizeof(buf); i++)
+                resp_buf[rsp_len++] = (uint8_t)buf[i];
+        }
+        break;
+    }
+    case DID_WIFI_PSK: {
+        char buf[WIFI_PSK_MAX] = {0};
+        if (nvm_load_wifi_psk(buf, sizeof(buf)) > 0) {
+            for (uint8_t i = 0; buf[i] && i < sizeof(buf); i++)
+                resp_buf[rsp_len++] = (uint8_t)buf[i];
+        }
+        break;
+    }
     case DID_DRIVE_MODE: {
         resp_buf[rsp_len++] = (uint8_t)ecu_state_get_drive_mode();
         break;
@@ -578,6 +595,26 @@ static void handle_0x2E(const uint8_t *data, uint16_t len)
     case DID_MAC: {
         if (payload_len < 6) { neg_rsp(UDS_SID_WRITE_DATA_BY_IDENTIFIER, UDS_NRC_IMLOIF); return; }
         // MAC write not implemented in this simulator
+        break;
+    }
+    case DID_WIFI_SSID: {
+        uint8_t copy_len = payload_len < (WIFI_SSID_MAX - 1) ? payload_len : (WIFI_SSID_MAX - 1);
+        char ssid[WIFI_SSID_MAX] = {0};
+        memcpy(ssid, payload, copy_len);
+        nvm_save_wifi_ssid(ssid);
+        printk("[UDS] WiFi SSID written: \"%s\"\n", ssid);
+        extern void wifi_reconnect_request(void);
+        wifi_reconnect_request();
+        break;
+    }
+    case DID_WIFI_PSK: {
+        uint8_t copy_len = payload_len < (WIFI_PSK_MAX - 1) ? payload_len : (WIFI_PSK_MAX - 1);
+        char psk[WIFI_PSK_MAX] = {0};
+        memcpy(psk, payload, copy_len);
+        nvm_save_wifi_psk(psk);
+        printk("[UDS] WiFi PSK written (len=%u)\n", copy_len);
+        extern void wifi_reconnect_request(void);
+        wifi_reconnect_request();
         break;
     }
     case DID_DTC_STATUS: {

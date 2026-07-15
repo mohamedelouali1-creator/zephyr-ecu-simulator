@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -9,6 +10,7 @@ from PyQt6.QtWidgets import (
     QFrame,
     QGridLayout,
     QSizePolicy,
+    QTextEdit,
 )
 
 from models.engine_state import EngineState, DTCEntry, DTC_CATALOG
@@ -51,6 +53,59 @@ def _panel_frame() -> QFrame:
         """
     )
     return frame
+
+
+class DoipLogPanel(QFrame):
+    LOG_BG = "#0D0E10"
+    LOG_FONT = "JetBrains Mono, Iosevka Term, monospace"
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("doipLogPanel")
+        self.setFixedHeight(160)
+        self.setStyleSheet(
+            f"""
+            #doipLogPanel {{
+                background-color: {PANEL_BG};
+                border: 1px solid {BORDER};
+                border-radius: 8px;
+            }}
+            """
+        )
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(4)
+
+        header = QLabel("DOIP LOG")
+        header.setStyleSheet(
+            f"color: {TEXT_SECONDARY}; font-size: 9px; font-weight: 700; letter-spacing: 1px; background: transparent;"
+        )
+        layout.addWidget(header)
+
+        self._log = QTextEdit()
+        self._log.setReadOnly(True)
+        self._log.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self._log.setStyleSheet(
+            f"""
+            QTextEdit {{
+                background-color: {self.LOG_BG};
+                color: {TEXT_PRIMARY};
+                border: 1px solid {BORDER};
+                border-radius: 6px;
+                padding: 6px 8px;
+                font-family: {self.LOG_FONT};
+                font-size: 11px;
+            }}
+            """
+        )
+        layout.addWidget(self._log, 1)
+
+    def append(self, msg: str) -> None:
+        scrollbar = self._log.verticalScrollBar()
+        at_bottom = scrollbar.value() >= scrollbar.maximum() - 8
+        self._log.append(msg)
+        if at_bottom:
+            scrollbar.setValue(scrollbar.maximum())
 
 
 class StatusBar(QFrame):

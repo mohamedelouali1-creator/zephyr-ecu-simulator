@@ -26,7 +26,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
 )
 
-from communication.ecu_bridge import ECUBridge, ECUBridgeError
+from communication.ecu_bridge import ECUBridge, ECUBridgeError, doip_discover
 from communication.ecu_connection import TCPConnection
 from models.driver_inputs import DriverInputs
 from models.engine_state import EngineState, DTCEntry, parse_dtc_line, ConnectionStats
@@ -60,12 +60,14 @@ class EcuWorker(QObject):
     cycle_tick = pyqtSignal(int, str)
     vin_mac_ready = pyqtSignal(str, str)
     write_data_result = pyqtSignal(str, bool)
+    reconnect_exhausted = pyqtSignal(str)
 
     def __init__(self, host: str, port: int):
         super().__init__()
         self.bridge = ECUBridge(host, port)
         self._stats = ConnectionStats()
         self._last_tickle_time = time.monotonic()
+        self._reconnect_retry_count = 0
 
         self._state_timer: QTimer | None = None
         self._dtc_timer: QTimer | None = None
@@ -135,7 +137,13 @@ class EcuWorker(QObject):
         try:
             self.bridge.connect()
         except ECUBridgeError:
+            self._reconnect_retry_count += 1
+            if self._reconnect_retry_count >= 3:
+                self._reconnect_timer.stop()
+                msg = f"ECU diagnostic: reconnection failed after {self._reconnect_retry_count} attempts"
+                self.reconnect_exhausted.emit(msg)
             return
+        self._reconnect_retry_count = 0
         self._mark_connected()
 
     def poll_state(self) -> None:
@@ -302,7 +310,7 @@ class EcuWorker(QObject):
 
         fw_path = os.path.join(
             os.path.dirname(os.path.abspath(__file__)),
-            "../build/ota_demo/zephyr/zephyr.signed.bin",
+            "../tools/ota/ota_demo_v01.signed.bin",
         )
         fw_path = os.path.normpath(fw_path)
         if not os.path.isfile(fw_path):
@@ -416,6 +424,7 @@ class MainWindow(QMainWindow):
 
         # --- Control server connection (port 5000) ---
         self._tcp = TCPConnection(host=ip, port=CTRL_PORT)
+        self._ctrl_retry_count = 0
         self._tcp.connect()
 
         # --- Tab widget ---
@@ -495,6 +504,9 @@ class MainWindow(QMainWindow):
         )
         self._diag_worker.vin_mac_ready.connect(self.diagnostic_tab.system_panel.set_vin_mac)
         self._diag_worker.write_data_result.connect(self.diagnostic_tab.write_panel.set_write_result)
+        self._diag_worker.reconnect_exhausted.connect(
+            lambda msg: self.diagnostic_tab.set_transition_status(msg, True)
+        )
 
         # UI -> Worker
         self.diagnostic_tab.default_clicked.connect(self._diag_worker.do_default)
@@ -510,7 +522,17 @@ class MainWindow(QMainWindow):
 
     def _tcp_reconnect(self) -> None:
         self._tcp.connect()
-        self.input_tab.set_connection_status(self._tcp.is_connected())
+        connected = self._tcp.is_connected()
+        self.input_tab.set_connection_status(connected)
+        if connected:
+            self._ctrl_retry_count = 0
+        else:
+            self._ctrl_retry_count += 1
+            if self._ctrl_retry_count >= 3:
+                self._ctrl_reconnect.stop()
+                self.statusBar().showMessage(
+                    "Control connection failed after 3 attempts — restart dashboard to retry"
+                )
 
     def closeEvent(self, event) -> None:
         self._ctrl_reconnect.stop()
@@ -531,10 +553,20 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="ECU Simulator Dashboard")
     parser.add_argument(
         "--ip",
-        default="10.193.161.127",
-        help="ESP32 ECU IP address (default: 10.193.161.127)",
+        default=None,
+        help="ESP32 ECU IP address (auto-discovered via DoIP UDP if omitted)",
     )
     args = parser.parse_args()
+
+    ip = args.ip
+    if ip is None:
+        print("🔍 Discovering ECU via DoIP UDP broadcast on port 13400 ...")
+        ip = doip_discover(timeout=2.0)
+        if ip is None:
+            print("⚠️  No ECU responded to discovery, using default 10.193.161.127")
+            ip = "10.193.161.127"
+        else:
+            print(f"✅ Discovered ECU at {ip}")
 
     app = QApplication(sys.argv)
 
@@ -543,7 +575,7 @@ def main() -> int:
         default_font = QFont("Inter", 10)
     app.setFont(default_font)
 
-    window = MainWindow(args.ip)
+    window = MainWindow(ip)
     window.showMaximized()
 
     return app.exec()

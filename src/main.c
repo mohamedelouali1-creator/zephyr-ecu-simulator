@@ -7,8 +7,10 @@
 #include "engine_model.h"
 #include "state_vector.h"
 #include "dem.h"
+#include "nvm.h"
 #include "doip_server.h"
 #include "control_server.h"
+#include <string.h>
 
 
 static void print_ecu_state(void)
@@ -45,6 +47,7 @@ static void print_ecu_state(void)
 
 /* ------------------------------------------------------------------
  *  Connexion WiFi (ESP32-S3 station mode)
+ *  Lecture des identifiants depuis NVS, fallback hardcodé
  * ------------------------------------------------------------------ */
 static struct k_sem wifi_connected_sem;
 
@@ -56,6 +59,9 @@ static void wifi_event_handler(struct net_mgmt_event_callback *cb,
     }
 }
 
+static char wifi_ssid_buf[WIFI_SSID_MAX];
+static char wifi_psk_buf[WIFI_PSK_MAX];
+
 static void wifi_connect_and_wait(void)
 {
     struct net_if *iface = net_if_get_default();
@@ -64,11 +70,17 @@ static void wifi_connect_and_wait(void)
         return;
     }
 
+    /* Charger depuis NVS, fallback hardcodé */
+    if (nvm_load_wifi_ssid(wifi_ssid_buf, sizeof(wifi_ssid_buf)) == 0)
+        strncpy(wifi_ssid_buf, "Slaoui", sizeof(wifi_ssid_buf));
+    if (nvm_load_wifi_psk(wifi_psk_buf, sizeof(wifi_psk_buf)) == 0)
+        strncpy(wifi_psk_buf, "11072004", sizeof(wifi_psk_buf));
+
     struct wifi_connect_req_params params = {
-        .ssid = "Slaoui",
-        .ssid_length = 6,
-        .psk = "11072004",
-        .psk_length = 8,
+        .ssid = wifi_ssid_buf,
+        .ssid_length = strlen(wifi_ssid_buf),
+        .psk = wifi_psk_buf,
+        .psk_length = strlen(wifi_psk_buf),
         .channel = WIFI_CHANNEL_ANY,
         .security = WIFI_SECURITY_TYPE_PSK,
     };
@@ -84,6 +96,7 @@ static void wifi_connect_and_wait(void)
     int ret = net_mgmt(NET_REQUEST_WIFI_CONNECT, iface, &params, sizeof(params));
     if (ret != 0) {
         printk("[WiFi] Connection request failed: %d\n", ret);
+        net_mgmt_del_event_callback(&wifi_cb);
         return;
     }
 
@@ -94,6 +107,44 @@ static void wifi_connect_and_wait(void)
     }
 
     net_mgmt_del_event_callback(&wifi_cb);
+}
+
+/* WiFi reconnexion différée via work queue (asynchrone, sans attente) */
+static struct k_work_delayable wifi_reconnect_work;
+
+static void wifi_reconnect_handler(struct k_work *work)
+{
+    printk("[WiFi] Reconnecting with stored credentials...\n");
+    struct net_if *iface = net_if_get_default();
+    if (!iface) {
+        printk("[WiFi] No interface for reconnect\n");
+        return;
+    }
+
+    /* Recharger depuis NVS au cas où les identifiants ont changé */
+    if (nvm_load_wifi_ssid(wifi_ssid_buf, sizeof(wifi_ssid_buf)) == 0)
+        strncpy(wifi_ssid_buf, "Slaoui", sizeof(wifi_ssid_buf));
+    if (nvm_load_wifi_psk(wifi_psk_buf, sizeof(wifi_psk_buf)) == 0)
+        strncpy(wifi_psk_buf, "11072004", sizeof(wifi_psk_buf));
+
+    net_mgmt(NET_REQUEST_WIFI_DISCONNECT, iface, NULL, 0);
+    k_sleep(K_MSEC(200));
+
+    struct wifi_connect_req_params params = {
+        .ssid = wifi_ssid_buf,
+        .ssid_length = strlen(wifi_ssid_buf),
+        .psk = wifi_psk_buf,
+        .psk_length = strlen(wifi_psk_buf),
+        .channel = WIFI_CHANNEL_ANY,
+        .security = WIFI_SECURITY_TYPE_PSK,
+    };
+    int ret = net_mgmt(NET_REQUEST_WIFI_CONNECT, iface, &params, sizeof(params));
+    printk("[WiFi] Reconnect request: %d\n", ret);
+}
+
+void wifi_reconnect_request(void)
+{
+    k_work_schedule(&wifi_reconnect_work, K_MSEC(500));
 }
 
 static void print_dtc_list(void)
@@ -116,6 +167,7 @@ static void print_dtc_list(void)
 int main(void)
 {
     printk("[MAIN] Starting ECU...\n");
+    k_work_init_delayable(&wifi_reconnect_work, wifi_reconnect_handler);
     ecu_state_init();
     dem_init();
     doip_server_init();

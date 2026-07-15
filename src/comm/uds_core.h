@@ -66,5 +66,7 @@ bool uds_process_request(const uds_message_t *req, uds_message_t *rsp);
 #define DID_DTC_STATUS       0x200A
 #define DID_VIN              0xF190
 #define DID_MAC              0xF1A0
+#define DID_WIFI_SSID        0xF1B0
+#define DID_WIFI_PSK         0xF1B1
 
 #endif
