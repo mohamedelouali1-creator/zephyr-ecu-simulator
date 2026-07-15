@@ -227,3 +227,8 @@ const uint8_t *ecu_state_get_mac(void)
 {
     return ecu_data.mac;
 }
+
+const char *ecu_state_get_version(void)
+{
+    return ECU_VERSION;
+}

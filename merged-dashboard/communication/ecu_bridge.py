@@ -20,7 +20,7 @@ TESTER_ADDR = 0x0E00
 
 DEFAULT_TIMEOUT = 3.0
 
-_DEBUG = True
+_DEBUG = False
 
 _log_callback: Callable[[str], None] | None = None
 
@@ -131,6 +131,7 @@ DID_GEAR            = 0x2009
 DID_DTC_STATUS      = 0x200A
 DID_VIN             = 0xF190
 DID_MAC             = 0xF1A0
+DID_ECU_VERSION     = 0xF1C0
 
 _DID_ALL = [
     ("RPM",       DID_ENGINE_RPM,     2,   "uint16"),
@@ -143,6 +144,7 @@ _DID_ALL = [
     ("FUEL",      DID_FUEL_LEVEL,     1,   "uint8"),
     ("GEAR",      DID_GEAR,           1,   "uint8"),
     ("VIN",       DID_VIN,            17,  "string"),
+    ("VERSION",   DID_ECU_VERSION,    8,   "string"),
 ]
 
 
@@ -298,6 +300,7 @@ class ECUBridge:
         fields.setdefault("THROTTLE", "0")
         fields.setdefault("BRAKE", "0")
         fields.setdefault("VIN", "")
+        fields.setdefault("VERSION", "")
 
         data_str = " ".join(f"{k}={v}" for k, v in fields.items())
         _dbg(f"read_all result: {data_str}")

@@ -310,7 +310,7 @@ class EcuWorker(QObject):
 
         fw_path = os.path.join(
             os.path.dirname(os.path.abspath(__file__)),
-            "../tools/ota/ota_demo_v01.signed.bin",
+            "../tools/ota/ota_v02.signed.bin",
         )
         fw_path = os.path.normpath(fw_path)
         if not os.path.isfile(fw_path):
@@ -502,7 +502,9 @@ class MainWindow(QMainWindow):
                 self.diagnostic_tab.set_last_update(ts),
             )
         )
-        self._diag_worker.vin_mac_ready.connect(self.diagnostic_tab.system_panel.set_vin_mac)
+        self._diag_worker.vin_mac_ready.connect(
+            lambda vin, mac: self.diagnostic_tab.system_panel.set_vin(vin)
+        )
         self._diag_worker.write_data_result.connect(self.diagnostic_tab.write_panel.set_write_result)
         self._diag_worker.reconnect_exhausted.connect(
             lambda msg: self.diagnostic_tab.set_transition_status(msg, True)

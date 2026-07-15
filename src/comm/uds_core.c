@@ -491,6 +491,12 @@ static void handle_0x22(const uint8_t *data, uint16_t len)
         resp_buf[rsp_len++] = ecu_state_get_security_status() ? 1 : 0;
         break;
     }
+    case DID_ECU_VERSION: {
+        const char *ver = ecu_state_get_version();
+        while (*ver)
+            resp_buf[rsp_len++] = (uint8_t)*(ver++);
+        break;
+    }
     default:
         rsp_len = 0;
         neg_rsp(UDS_SID_READ_DATA_BY_IDENTIFIER, UDS_NRC_ROOR);

@@ -163,19 +163,19 @@ class SystemPanel(QFrame):
         vin_row.addWidget(self._vin_value)
         outer.addLayout(vin_row)
 
-        mac_row = QHBoxLayout()
-        mac_title = QLabel("MAC")
-        mac_title.setStyleSheet(
+        ver_row = QHBoxLayout()
+        ver_title = QLabel("VERSION")
+        ver_title.setStyleSheet(
             f"color: {TEXT_SECONDARY}; font-size: 10px; font-weight: 700; letter-spacing: 1px;"
         )
-        mac_row.addWidget(mac_title)
-        mac_row.addStretch(1)
-        self._mac_value = QLabel("--")
-        self._mac_value.setStyleSheet(
-            f"color: {TEXT_PRIMARY}; font-size: 11px; font-weight: 600; font-family: monospace;"
+        ver_row.addWidget(ver_title)
+        ver_row.addStretch(1)
+        self._ver_value = QLabel("--")
+        self._ver_value.setStyleSheet(
+            f"color: #22C55E; font-size: 13px; font-weight: 700;"
         )
-        mac_row.addWidget(self._mac_value)
-        outer.addLayout(mac_row)
+        ver_row.addWidget(self._ver_value)
+        outer.addLayout(ver_row)
 
         countdown_row = QHBoxLayout()
         countdown_title = QLabel("SESSION EXPIRES")
@@ -252,7 +252,7 @@ class SystemPanel(QFrame):
             self._security_value.setText("--")
             self._security_value.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 13px; font-weight: 700;")
             self._vin_value.setText("--")
-            self._mac_value.setText("--")
+            self._ver_value.setText("--")
             return
 
         name = state.session_name
@@ -269,10 +269,11 @@ class SystemPanel(QFrame):
 
         if state.vin:
             self._vin_value.setText(state.vin)
+        if state.version:
+            self._ver_value.setText(state.version)
 
-    def set_vin_mac(self, vin: str, mac: str) -> None:
+    def set_vin(self, vin: str) -> None:
         self._vin_value.setText(vin)
-        self._mac_value.setText(mac)
 
     def set_countdown(self, seconds_left: float) -> None:
         self._countdown_value.setText(f"{max(0, seconds_left):.1f}s")
@@ -783,7 +784,7 @@ class WriteDataPanel(QFrame):
         outer.addWidget(ota_title)
 
         ota_desc = QLabel(
-            "Flashes a simple printk firmware into image-1 slot. "
+            "Flash a new ECU firmware version into image-1 via DoIP/UDS. "
             "The ECU must be in Programming session with SecurityAccess unlocked."
         )
         ota_desc.setWordWrap(True)

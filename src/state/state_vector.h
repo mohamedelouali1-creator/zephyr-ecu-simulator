@@ -13,6 +13,8 @@ typedef enum {
 
 #define VIN_LEN 17
 
+#define ECU_VERSION "1.0"
+
 typedef struct {
     uint16_t engine_rpm;
     float    coolant_temp;
@@ -60,5 +62,6 @@ void         ecu_state_set_fuel_level(uint8_t level);
 const char  *ecu_state_get_vin(void);
 void         ecu_state_set_vin(const char *vin);
 const uint8_t *ecu_state_get_mac(void);
+const char  *ecu_state_get_version(void);
 
 #endif

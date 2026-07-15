@@ -76,6 +76,7 @@ class EngineState:
     security: int = 0
 
     vin: str = ""
+    version: str = ""
 
     valid: bool = False
 
@@ -106,6 +107,7 @@ class EngineState:
             session=_to_int(raw, "SESSION"),
             security=_to_int(raw, "SECURITY"),
             vin=raw.get("VIN", "").strip(),
+            version=raw.get("VERSION", "").strip(),
             valid=True,
         )
 

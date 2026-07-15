@@ -39,7 +39,7 @@ ECU_LOGICAL_ADDR = 0x1000
 TESTER_LOGICAL_ADDR = 0x0E00
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_FW = os.path.join(_SCRIPT_DIR, "../../../tools/ota/ota_demo_v01.signed.bin")
+DEFAULT_FW = os.path.join(_SCRIPT_DIR, "../../../tools/ota/ota_v02.signed.bin")
 
 _PASS = "\033[92mPASS\033[0m"
 _FAIL = "\033[91mFAIL\033[0m"
