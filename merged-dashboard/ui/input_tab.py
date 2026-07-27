@@ -76,7 +76,6 @@ class InputTab(QWidget):
         root.addLayout(mid)
 
         root.addWidget(self._build_cruise_panel())
-        root.addWidget(self._build_fault_panel())
         root.addStretch(1)
         root.addWidget(self._build_footer())
 
@@ -229,78 +228,6 @@ class InputTab(QWidget):
 
         return panel
 
-    def _build_fault_panel(self) -> QWidget:
-        panel = QFrame()
-        panel.setObjectName("panel")
-
-        outer = QVBoxLayout(panel)
-        outer.setContentsMargins(24, 16, 24, 16)
-        outer.setSpacing(10)
-
-        title = QLabel("FAULT INJECTION")
-        title.setObjectName("sectionTitle")
-        title.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
-
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(8)
-
-        faults = [
-            ("RPM", "RPM"),
-            ("TEMP", "Temp"),
-            ("FUEL_PRESS", "Fuel Press"),
-            ("VSS", "VSS"),
-            ("FUEL_LEVEL", "Fuel Level"),
-            ("OIL_PRESS", "Oil Press"),
-        ]
-        self._fault_buttons = {}
-        for i, (key, label) in enumerate(faults):
-            btn = QPushButton(label)
-            btn.setCheckable(True)
-            btn.setChecked(False)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setMinimumHeight(36)
-            btn.setFont(QFont("Segoe UI", 10, QFont.Weight.DemiBold))
-            btn.clicked.connect(lambda checked, k=key: self._on_fault_toggled(k, checked))
-            self._fault_buttons[key] = btn
-            grid.addWidget(btn, i // 2, i % 2)
-
-        outer.addWidget(title)
-        outer.addLayout(grid)
-
-        self._apply_fault_style()
-
-        return panel
-
-    def _on_fault_toggled(self, fault: str, active: bool) -> None:
-        self._apply_fault_style()
-        self._ecu.send_fault_command(fault, active)
-
-    def _apply_fault_style(self) -> None:
-        for key, btn in self._fault_buttons.items():
-            if btn.isChecked():
-                btn.setStyleSheet("""
-                    QPushButton {
-                        background-color: #EF4444;
-                        color: #FFFFFF;
-                        border: none;
-                        border-radius: 8px;
-                    }
-                """)
-            else:
-                btn.setStyleSheet("""
-                    QPushButton {
-                        background-color: #1E1F22;
-                        color: #9AA0A6;
-                        border: 1px solid #2A2C30;
-                        border-radius: 8px;
-                    }
-                    QPushButton:hover {
-                        border: 1px solid #3B3D42;
-                        color: #F1F1F1;
-                    }
-                """)
-
     def _build_footer(self) -> QWidget:
         wrapper = QWidget()
         layout = QHBoxLayout(wrapper)
@@ -433,6 +360,8 @@ class InputTab(QWidget):
         key = event.key()
         if key == Qt.Key.Key_Space:
             self._model.toggle_mode()
+        elif key == Qt.Key.Key_C:
+            self._cruise_toggle.setChecked(not self._cruise_toggle.isChecked())
         elif self._cruise_active:
             return
         elif key == Qt.Key.Key_Up:

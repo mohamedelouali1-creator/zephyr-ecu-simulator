@@ -1,6 +1,9 @@
 build/
+build_esp32/
+twister-out/
 .venv/
 __pycache__/
 *.pyc
 .DS_Store
 .vscode/
+.idea/

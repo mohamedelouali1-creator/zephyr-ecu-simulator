@@ -14,7 +14,6 @@ DTC_STATUS_BITS = [
 ]
 
 DTC_CATALOG = {
-    0x000190: "P0190 - Fuel Rail Pressure Sensor Circuit",
     0x000500: "P0500 - Vehicle Speed Sensor Malfunction",
     0x000461: "P0461 - Fuel Level Sensor Circuit Range/Performance",
     0x000520: "P0520 - Engine Oil Pressure Sensor/Switch Circuit",

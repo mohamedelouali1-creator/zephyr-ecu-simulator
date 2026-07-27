@@ -22,9 +22,6 @@ class ECUConnection(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def send_fault_command(self, fault: str, active: bool) -> None:
-        raise NotImplementedError
-
     def send_engine_command(self, start: bool) -> None:
         raise NotImplementedError
 
@@ -109,20 +106,6 @@ class TCPConnection(ECUConnection):
             print(f"[TCP] Send error: {e}")
             self.disconnect()
 
-    def send_fault_command(self, fault: str, active: bool) -> None:
-        if self._sock is None:
-            print("[TCP] Cannot send fault: not connected")
-            return
-        cmd = f"INJECT_{fault} {1 if active else 0}\n"
-        try:
-            print(f"[TCP] Send: {cmd.strip()}")
-            self._sock.sendall(cmd.encode())
-            resp = self._sock.recv(128)
-            print(f"[TCP] Response: {resp.decode(errors='replace').strip()}")
-        except OSError as e:
-            print(f"[TCP] Send error: {e}")
-            self.disconnect()
-
     def send_engine_command(self, start: bool) -> None:
         if self._sock is None:
             print("[TCP] Cannot send engine command: not connected")
@@ -149,9 +132,6 @@ class DummyECUConnection(ECUConnection):
 
     def send_drive_mode(self, mode: DriveMode) -> None:
         print(f"Mode: {mode.value}")
-
-    def send_fault_command(self, fault: str, active: bool) -> None:
-        print(f"Fault {fault}: {'ON' if active else 'OFF'}")
 
     def send_engine_command(self, start: bool) -> None:
         print(f"{'Engine START' if start else 'Engine STOP'}")
@@ -183,9 +163,6 @@ class UARTConnection(ECUConnection):
         raise NotImplementedError("UART transport not implemented yet.")
 
     def send_drive_mode(self, mode: DriveMode) -> None:
-        raise NotImplementedError("UART transport not implemented yet.")
-
-    def send_fault_command(self, fault: str, active: bool) -> None:
         raise NotImplementedError("UART transport not implemented yet.")
 
     def is_connected(self) -> bool:

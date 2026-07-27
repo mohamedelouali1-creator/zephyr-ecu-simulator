@@ -6,7 +6,9 @@ project(ecu_simulator)
 target_sources(app PRIVATE 
     src/main.c
     src/state/state_vector.c
-    src/engine/engine_model.c
+    src/engine/engine_plant.c
+    src/engine/engine_ecu.c
+    src/engine/fault_injection.c
     src/diag/dem.c
     src/diag/nvm.c
     src/diag/ffm.c

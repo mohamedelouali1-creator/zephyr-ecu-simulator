@@ -1,5 +1,6 @@
 #include "doip_server.h"
 #include "uds_core.h"
+#include "../state/state_vector.h"
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/net/socket.h>
@@ -273,7 +274,9 @@ static void doip_thread_fn(void *arg1, void *arg2, void *arg3)
     printk("[DoIP] UDP discovery listening on port %d\n", DOIP_PORT);
 
     /* --- Boucle poll (UDP + accept TCP) --- */
+
     while (doip_running) {
+
         struct zsock_pollfd fds[2];
 
         fds[0].fd      = tcp_sock;

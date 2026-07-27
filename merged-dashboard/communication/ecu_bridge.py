@@ -132,6 +132,7 @@ DID_DTC_STATUS      = 0x200A
 DID_VIN             = 0xF190
 DID_MAC             = 0xF1A0
 DID_ECU_VERSION     = 0xF1C0
+DID_CPU_LOAD        = 0x2014
 
 _DID_ALL = [
     ("RPM",       DID_ENGINE_RPM,     2,   "uint16"),
@@ -368,6 +369,17 @@ class ECUBridge:
         _dbg(f"read_did 0x{d:04X} = {result}")
         return ECUResponse(ok=True, data=result)
 
+    def read_cpu_usage(self, did: int = DID_CPU_LOAD) -> ECUResponse:
+        try:
+            uds_rsp = self._send_uds([0x22, did >> 8, did & 0xFF])
+        except ECUBridgeError as exc:
+            return ECUResponse(ok=False, error=str(exc))
+        payload = uds_rsp[3:]
+        if len(payload) < 4:
+            return ECUResponse(ok=False, error="short response")
+        cpu_pct = struct.unpack('>f', payload[:4])[0]
+        return ECUResponse(ok=True, data=f"CPU={cpu_pct:.1f}")
+
     def session(self, session_id: int) -> ECUResponse:
         _dbg(f"session: switching to 0x{session_id:02X}")
         try:
@@ -447,3 +459,56 @@ class ECUBridge:
     def send_raw_uds(self, data: bytes | list[int]) -> bytes:
         """Send raw UDS bytes via DoIP and return the response payload."""
         return self._send_uds(data)
+
+    # -- Fault injection via UDS RoutineControl (RID 0xFF00) -----------
+
+    FAULT_SIGNAL_IDS = {
+        "RPM":        0x01,
+        "TEMP":       0x02,
+        "VSS":        0x03,
+        "OIL_PRESS":  0x04,
+        "FUEL_LEVEL": 0x05,
+    }
+
+    FAULT_TYPE_IDS = {
+        "stuck":     0x00,
+        "zero":      0x01,
+        "offset":    0x02,
+        "noise":     0x03,
+        "oscillate": 0x04,
+    }
+
+    def inject_fault(self, fault: str, fault_type: str = "zero",
+                     duration: int = 30, param1: float = 0.0, param2: float = 0.0) -> ECUResponse:
+        sig_id = self.FAULT_SIGNAL_IDS.get(fault)
+        if sig_id is None:
+            return ECUResponse(ok=False, error=f"Unknown fault: {fault}")
+        type_id = self.FAULT_TYPE_IDS.get(fault_type)
+        if type_id is None:
+            return ECUResponse(ok=False, error=f"Unknown type: {fault_type}")
+        _dbg(f"inject_fault: {fault} type={fault_type} dur={duration} p1={param1} p2={param2}")
+        p1_bytes = list(struct.pack('>f', float(param1)))
+        p2_bytes = list(struct.pack('>f', float(param2)))
+        try:
+            self._send_uds(bytes([0x31, 0x01, 0xFF, 0x00,
+                                  sig_id, type_id, duration & 0xFF])
+                           + bytes(p1_bytes) + bytes(p2_bytes))
+        except ECUBridgeError as exc:
+            _dbg(f"inject_fault failed: {exc}")
+            return ECUResponse(ok=False, error=str(exc))
+        _dbg(f"inject_fault: {fault} OK")
+        return ECUResponse(ok=True, data="")
+
+    def stop_fault(self, fault: str) -> ECUResponse:
+        sig_id = self.FAULT_SIGNAL_IDS.get(fault)
+        if sig_id is None:
+            return ECUResponse(ok=False, error=f"Unknown fault: {fault}")
+        _dbg(f"stop_fault: {fault}")
+        try:
+            self._send_uds(bytes([0x31, 0x01, 0xFF, 0x00,
+                                  sig_id, 0x00, 0x00])
+                           + b'\x00' * 8)
+        except ECUBridgeError as exc:
+            _dbg(f"stop_fault failed: {exc}")
+            return ECUResponse(ok=False, error=str(exc))
+        return ECUResponse(ok=True, data="")

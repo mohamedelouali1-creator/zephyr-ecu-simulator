@@ -1,8 +1,9 @@
 #include "control_server.h"
 #include "../state/state_vector.h"
-#include "../engine/engine_model.h"
+#include "../engine/engine_ecu.h"
 #include <zephyr/sys/printk.h>
 #include <zephyr/net/socket.h>
+#include <zephyr/zbus/zbus.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -12,9 +13,21 @@ static int control_sock = -1;
 K_THREAD_STACK_DEFINE(control_stack, CONTROL_STACK_SIZE);
 static struct k_thread control_thread;
 
+static driver_cmd_t driver_cache = {
+    .throttle_pedal = 0,
+    .brake_pedal    = 0,
+    .drive_mode     = DRIVE_MODE_CITY,
+};
+
 static int send_str(int sock, const char *s)
 {
     return zsock_send(sock, s, strlen(s), 0);
+}
+
+static void push_driver_cmd(void)
+{
+    k_msgq_purge(&driver_cmd_q);
+    k_msgq_put(&driver_cmd_q, &driver_cache, K_NO_WAIT);
 }
 
 static void handle_control_client(int client_sock)
@@ -40,7 +53,8 @@ static void handle_control_client(int client_sock)
             if (strncmp(buf, "SET_THROTTLE ", 13) == 0) {
                 int val = 0;
                 if (sscanf(buf + 13, "%d", &val) == 1 && val >= 0 && val <= 100) {
-                    ecu_state_set_throttle_pedal((uint8_t)val);
+                    driver_cache.throttle_pedal = (uint8_t)val;
+                    push_driver_cmd();
                     send_str(client_sock, "OK\n");
                 } else {
                     send_str(client_sock, "ERROR INVALID\n");
@@ -48,7 +62,8 @@ static void handle_control_client(int client_sock)
             } else if (strncmp(buf, "SET_BRAKE ", 10) == 0) {
                 int val = 0;
                 if (sscanf(buf + 10, "%d", &val) == 1 && val >= 0 && val <= 100) {
-                    ecu_state_set_brake_pedal((uint8_t)val);
+                    driver_cache.brake_pedal = (uint8_t)val;
+                    push_driver_cmd();
                     send_str(client_sock, "OK\n");
                 } else {
                     send_str(client_sock, "ERROR INVALID\n");
@@ -56,55 +71,8 @@ static void handle_control_client(int client_sock)
             } else if (strncmp(buf, "SET_DRIVE_MODE ", 15) == 0) {
                 int val = 0;
                 if (sscanf(buf + 15, "%d", &val) == 1 && val >= 0 && val <= 2) {
-                    ecu_state_set_drive_mode((drive_mode_t)val);
-                    send_str(client_sock, "OK\n");
-                } else {
-                    send_str(client_sock, "ERROR INVALID\n");
-                }
-            } else if (strncmp(buf, "INJECT_RPM ", 11) == 0) {
-                int val = 0;
-                if (sscanf(buf + 11, "%d", &val) == 1 && (val == 0 || val == 1)) {
-                    engine_model_inject_rpm_fault((bool)val);
-                    send_str(client_sock, "OK\n");
-                } else {
-                    send_str(client_sock, "ERROR INVALID\n");
-                }
-            } else if (strncmp(buf, "INJECT_TEMP ", 12) == 0) {
-                int val = 0;
-                if (sscanf(buf + 12, "%d", &val) == 1 && (val == 0 || val == 1)) {
-                    engine_model_inject_temp_fault((bool)val);
-                    send_str(client_sock, "OK\n");
-                } else {
-                    send_str(client_sock, "ERROR INVALID\n");
-                }
-            } else if (strncmp(buf, "INJECT_FUEL_PRESS ", 18) == 0) {
-                int val = 0;
-                if (sscanf(buf + 18, "%d", &val) == 1 && (val == 0 || val == 1)) {
-                    engine_model_inject_fuel_press_fault((bool)val);
-                    send_str(client_sock, "OK\n");
-                } else {
-                    send_str(client_sock, "ERROR INVALID\n");
-                }
-            } else if (strncmp(buf, "INJECT_VSS ", 11) == 0) {
-                int val = 0;
-                if (sscanf(buf + 11, "%d", &val) == 1 && (val == 0 || val == 1)) {
-                    engine_model_inject_vss_fault((bool)val);
-                    send_str(client_sock, "OK\n");
-                } else {
-                    send_str(client_sock, "ERROR INVALID\n");
-                }
-            } else if (strncmp(buf, "INJECT_FUEL_LEVEL ", 18) == 0) {
-                int val = 0;
-                if (sscanf(buf + 18, "%d", &val) == 1 && (val == 0 || val == 1)) {
-                    engine_model_inject_fuel_level_fault((bool)val);
-                    send_str(client_sock, "OK\n");
-                } else {
-                    send_str(client_sock, "ERROR INVALID\n");
-                }
-            } else if (strncmp(buf, "INJECT_OIL_PRESS ", 17) == 0) {
-                int val = 0;
-                if (sscanf(buf + 17, "%d", &val) == 1 && (val == 0 || val == 1)) {
-                    engine_model_inject_oil_press_fault((bool)val);
+                    driver_cache.drive_mode = (drive_mode_t)val;
+                    push_driver_cmd();
                     send_str(client_sock, "OK\n");
                 } else {
                     send_str(client_sock, "ERROR INVALID\n");
@@ -116,17 +84,19 @@ static void handle_control_client(int client_sock)
                 engine_model_stop();
                 send_str(client_sock, "OK ENGINE_STOP\n");
             } else if (strcmp(buf, "GET_STATE") == 0) {
+                ecu_state_zbus_t state;
+                zbus_chan_read(&ecu_state_chan, &state, K_NO_WAIT);
                 char rsp[128];
                 int len = snprintf(rsp, sizeof(rsp),
                     "RPM=%u SPEED=%.1f THROTTLE=%u BRAKE=%u MODE=%u GEAR=%u TEMP=%.1f FUEL=%u\n",
-                    ecu_state_get_rpm(),
-                    ecu_state_get_speed(),
-                    ecu_state_get_throttle_pedal(),
-                    ecu_state_get_brake_pedal(),
-                    (unsigned)ecu_state_get_drive_mode(),
-                    ecu_state_get_gear(),
-                    ecu_state_get_temp(),
-                    ecu_state_get_fuel_level());
+                    (unsigned)state.engine_rpm,
+                    (double)state.vehicle_speed,
+                    (unsigned)state.throttle_pedal,
+                    (unsigned)state.brake_pedal,
+                    (unsigned)state.drive_mode,
+                    (unsigned)state.gear,
+                    (double)state.coolant_temp,
+                    (unsigned)state.fuel_level);
                 if (len > 0)
                     zsock_send(client_sock, rsp, len < (int)sizeof(rsp) ? len : (int)sizeof(rsp), 0);
             } else {
@@ -174,7 +144,11 @@ static void control_thread_fn(void *arg1, void *arg2, void *arg3)
 
     printk("[CTRL] Listening on port %d\n", CONTROL_PORT);
 
+    uint64_t prev_idle = 0, prev_cpu_exec = 0;
+
     while (control_running) {
+        g_cpu_load = cpu_load_update(&prev_idle, &prev_cpu_exec);
+
         struct sockaddr_in client;
         socklen_t client_len = sizeof(client);
         int client_sock = zsock_accept(control_sock,

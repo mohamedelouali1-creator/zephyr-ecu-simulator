@@ -5,6 +5,14 @@
 #include <zephyr/sys/printk.h>
 #include <string.h>
 
+/* Lire l'état ECU depuis Zbus pour les freeze frames */
+static ecu_state_zbus_t dem_read_ecu_state(void)
+{
+    ecu_state_zbus_t state;
+    zbus_chan_read(&ecu_state_chan, &state, K_NO_WAIT);
+    return state;
+}
+
 static struct {
     dtc_entry_t table[MAX_DTC_COUNT];
     uint8_t     count;
@@ -143,22 +151,37 @@ bool dem_report_event(uint32_t code, uint8_t ftb, bool test_failed)
                 entry->status_byte |= DTC_STATUS_WARNING_INDICATOR_REQUESTED;
                 entry->occurrence_counter++;
 
+                printk("[DEM] DTC 0x%06X CONFIRMED (2-trip), occurrence #%u\n",
+                       code, entry->occurrence_counter);
+
+                ecu_state_zbus_t zbus = dem_read_ecu_state();
                 ffm_capture(code, ftb,
-                            ecu_state_get_rpm(),
-                            ecu_state_get_temp(),
-                            ecu_state_get_speed(),
-                            ecu_state_get_oil_pressure(),
-                            ecu_state_get_fuel_level(),
-                            ecu_state_get_throttle_pedal(),
-                            ecu_state_get_brake_pedal());
+                            zbus.engine_rpm,
+                            zbus.coolant_temp,
+                            zbus.vehicle_speed,
+                            zbus.oil_pressure,
+                            zbus.fuel_level,
+                            zbus.throttle_pedal,
+                            zbus.brake_pedal,
+                            zbus.battery_soc,
+                            zbus.battery_voltage,
+                            zbus.battery_current,
+                            zbus.battery_temp);
 
                 entry->pending_prev_cycle = 0;
             }
 
+            if (!(entry->status_byte & DTC_STATUS_PENDING_DTC)) {
+                printk("[DEM] DTC 0x%06X PENDING (debounce=%u/%u)\n",
+                       code, entry->counter, DEM_DEBOUNCE_THRESHOLD);
+            }
             entry->status_byte |= DTC_STATUS_PENDING_DTC;
         }
     } else {
 
+        if (entry->status_byte & DTC_STATUS_TEST_FAILED) {
+            printk("[DEM] DTC 0x%06X test PASSED (clearing fault)\n", code);
+        }
         entry->status_byte &= ~DTC_STATUS_TEST_FAILED;
 
         if (entry->counter > 0) entry->counter--;

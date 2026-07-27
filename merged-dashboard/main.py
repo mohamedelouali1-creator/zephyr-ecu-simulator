@@ -26,12 +26,16 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
 )
 
-from communication.ecu_bridge import ECUBridge, ECUBridgeError, doip_discover
+from communication.ecu_bridge import (
+    ECUBridge, ECUBridgeError, doip_discover,
+    DID_CPU_LOAD,
+)
 from communication.ecu_connection import TCPConnection
 from models.driver_inputs import DriverInputs
 from models.engine_state import EngineState, DTCEntry, parse_dtc_line, ConnectionStats
 from ui.input_tab import InputTab
 from ui.diagnostic_tab import DiagnosticTab
+from ui.advanced_diagnostic_tab import AdvancedDiagnosticTab
 
 # --------------------------------------------------------------------- #
 # Defaults
@@ -54,6 +58,7 @@ MAX_CONSECUTIVE_FAILURES = 3
 class EcuWorker(QObject):
     state_ready = pyqtSignal(object)
     dtc_ready = pyqtSignal(object)
+    cpu_load_ready = pyqtSignal(float)
     connection_changed = pyqtSignal(bool)
     countdown_tick = pyqtSignal(float)
     transition_status = pyqtSignal(str, bool)
@@ -71,6 +76,7 @@ class EcuWorker(QObject):
 
         self._state_timer: QTimer | None = None
         self._dtc_timer: QTimer | None = None
+        self._cpu_timer: QTimer | None = None
         self._tickle_timer: QTimer | None = None
         self._countdown_timer: QTimer | None = None
         self._reconnect_timer: QTimer | None = None
@@ -83,6 +89,10 @@ class EcuWorker(QObject):
         self._dtc_timer = QTimer(self)
         self._dtc_timer.timeout.connect(self.poll_dtc)
         self._dtc_timer.start(DTC_POLL_MS)
+
+        self._cpu_timer = QTimer(self)
+        self._cpu_timer.timeout.connect(self.poll_cpu)
+        self._cpu_timer.start(1000)
 
         self._tickle_timer = QTimer(self)
         self._tickle_timer.timeout.connect(self.send_tickle)
@@ -184,6 +194,21 @@ class EcuWorker(QObject):
             return
         entries: list[DTCEntry] = parse_dtc_line(response.data)
         self.dtc_ready.emit(entries)
+
+    def poll_cpu(self) -> None:
+        if not self.bridge.is_connected:
+            return
+        try:
+            response = self.bridge.read_cpu_usage(DID_CPU_LOAD)
+        except ECUBridgeError:
+            return
+        if not response.ok:
+            return
+        try:
+            cpu_val = float(response.data.split("=")[1])
+            self.cpu_load_ready.emit(cpu_val)
+        except (IndexError, ValueError):
+                pass
 
     def send_tickle(self) -> None:
         self._last_tickle_time = time.monotonic()
@@ -462,9 +487,15 @@ class MainWindow(QMainWindow):
         self.input_tab = InputTab(self._input_model, self._tcp)
         tabs.addTab(self.input_tab, "Input Commands")
 
-        # Tab 2: Diagnostic visualization
-        self.diagnostic_tab = DiagnosticTab()
+        # Tab 2: Diagnostic visualization + fault injection
+        self.diagnostic_tab = DiagnosticTab(
+            inject_fault_cb=self._inject_fault,
+        )
         tabs.addTab(self.diagnostic_tab, "Diagnostic")
+
+        # Tab 3: Advanced Diagnostic (DTCs)
+        self.advanced_diag_tab = AdvancedDiagnosticTab()
+        tabs.addTab(self.advanced_diag_tab, "Advanced Diagnostic")
 
         # IP label in status bar
         ip_label = QLabel(f"ESP32: {ip}:{CTRL_PORT} | DoIP: {ip}:{DIAG_PORT}")
@@ -489,11 +520,14 @@ class MainWindow(QMainWindow):
         # Worker -> UI
         self._diag_worker.state_ready.connect(self.diagnostic_tab.update_engine_state)
         self._diag_worker.dtc_ready.connect(
-            lambda entries: self.diagnostic_tab.update_dtcs(entries)
+            lambda entries: self.advanced_diag_tab.update_dtcs(entries)
             if entries is not None
-            else self.diagnostic_tab.set_dtcs_disconnected()
+            else self.advanced_diag_tab.set_dtcs_disconnected()
         )
+        self._diag_worker.cpu_load_ready.connect(
+            lambda v: self.advanced_diag_tab.update_cpu("CPU_LOAD", v))
         self._diag_worker.connection_changed.connect(self.diagnostic_tab.update_connection)
+        self._diag_worker.connection_changed.connect(self.advanced_diag_tab.set_buttons_enabled)
         self._diag_worker.countdown_tick.connect(self.diagnostic_tab.set_session_countdown)
         self._diag_worker.transition_status.connect(self.diagnostic_tab.set_transition_status)
         self._diag_worker.cycle_tick.connect(
@@ -516,7 +550,7 @@ class MainWindow(QMainWindow):
         self.diagnostic_tab.programming_clicked.connect(self._diag_worker.do_programming)
         self.diagnostic_tab.unlock_clicked.connect(self._diag_worker.do_unlock)
         self.diagnostic_tab.reset_clicked.connect(self._diag_worker.do_reset)
-        self.diagnostic_tab.clear_dtc_clicked.connect(self._diag_worker.do_clear_dtc)
+        self.advanced_diag_tab.clear_dtc_clicked.connect(self._diag_worker.do_clear_dtc)
         self.diagnostic_tab.write_panel.write_data_clicked.connect(self._diag_worker.do_write_data)
         self.diagnostic_tab.write_panel.ota_clicked.connect(self._diag_worker.do_ota)
 
@@ -535,6 +569,21 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage(
                     "Control connection failed after 3 attempts — restart dashboard to retry"
                 )
+
+    def _inject_fault(self, signal: str, fault_type: str, duration: int,
+                      param1: float = 0.0, param2: float = 0.0) -> None:
+        if not self._diag_worker.bridge.is_connected:
+            return
+        try:
+            if signal == "STOP":
+                for sig in ["RPM", "TEMP", "VSS", "FUEL_LEVEL", "OIL_PRESS"]:
+                    self._diag_worker.bridge.stop_fault(sig)
+            else:
+                self._diag_worker.bridge.inject_fault(
+                    signal, fault_type, duration,
+                    param1=param1, param2=param2)
+        except Exception as exc:
+            print(f"[FAULT] inject failed: {exc}")
 
     def closeEvent(self, event) -> None:
         self._ctrl_reconnect.stop()

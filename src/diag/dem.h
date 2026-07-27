@@ -5,19 +5,22 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#define MAX_DTC_COUNT 20
+#define MAX_DTC_COUNT 9
 #define DEM_DEBOUNCE_THRESHOLD 5
 #define DEM_AGING_THRESHOLD    10
 
 /* Seuils DTC existants */
 #define ENGINE_RPM_THRESHOLD  6000
 #define ENGINE_TEMP_THRESHOLD 145.0f
+#define VSS_ZERO_THRESHOLD    0.0f
+#define FUEL_LEVEL_LOW_THRESH 0
+#define OIL_PRESS_LOW_THRESH  0.5f
 
-/* Nouveaux DTCs injectables */
-#define DTC_FUEL_PRESS    0x000190   /* P0190 — Fuel Pressure Sensor */
-#define DTC_VSS           0x000500   /* P0500 — Vehicle Speed Sensor */
-#define DTC_FUEL_LEVEL    0x000461   /* P0461 — Fuel Level Sensor */
-#define DTC_OIL_PRESS     0x000520   /* P0520 — Oil Pressure Sensor */
+#define DTC_RPM            0x021900   /* P0219 — Engine RPM Out of Range */
+#define DTC_COOLANT_TEMP   0x021700   /* P0217 — Coolant Temp High */
+#define DTC_VSS            0x000500   /* P0500 — Vehicle Speed Sensor */
+#define DTC_FUEL_LEVEL     0x000461   /* P0461 — Fuel Level Sensor */
+#define DTC_OIL_PRESS      0x000520   /* P0520 — Oil Pressure Sensor */
 
 #define DTC_STATUS_TEST_FAILED                      0x01
 #define DTC_STATUS_TEST_FAILED_THIS_OP_CYCLE        0x02
@@ -54,6 +57,10 @@ typedef struct {
     uint32_t ff_timestamp_cycles;
     uint8_t  ff_throttle;
     uint8_t  ff_brake;
+    float    ff_batt_soc;
+    float    ff_batt_voltage;
+    float    ff_batt_current;
+    float    ff_batt_temp;
 } ff_snapshot_t;
 
 void dem_init(void);

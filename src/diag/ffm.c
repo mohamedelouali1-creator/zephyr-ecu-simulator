@@ -25,7 +25,9 @@ void ffm_increment_cycle(void)
     global_cycle_count++;
 }
 
-bool ffm_capture(uint32_t code, uint8_t ftb, uint16_t rpm, float temp, float speed, float oil_pressure, uint8_t fuel_level, uint8_t throttle, uint8_t brake)
+bool ffm_capture(uint32_t code, uint8_t ftb, uint16_t rpm, float temp, float speed,
+                 float oil_pressure, uint8_t fuel_level, uint8_t throttle, uint8_t brake,
+                 float batt_soc, float batt_voltage, float batt_current, float batt_temp)
 {
     for (uint8_t i = 0; i < ffm_data.count; i++) {
         if (ffm_data.snapshots[i].dtc_code == code) {
@@ -39,6 +41,10 @@ bool ffm_capture(uint32_t code, uint8_t ftb, uint16_t rpm, float temp, float spe
             s->ff_timestamp_cycles = global_cycle_count;
             s->ff_throttle = throttle;
             s->ff_brake = brake;
+            s->ff_batt_soc = batt_soc;
+            s->ff_batt_voltage = batt_voltage;
+            s->ff_batt_current = batt_current;
+            s->ff_batt_temp = batt_temp;
             nvm_save_ffm(ffm_data.snapshots, ffm_data.count);
             return true;
         }
@@ -57,6 +63,10 @@ bool ffm_capture(uint32_t code, uint8_t ftb, uint16_t rpm, float temp, float spe
     s->ff_timestamp_cycles = global_cycle_count;
     s->ff_throttle = throttle;
     s->ff_brake = brake;
+    s->ff_batt_soc = batt_soc;
+    s->ff_batt_voltage = batt_voltage;
+    s->ff_batt_current = batt_current;
+    s->ff_batt_temp = batt_temp;
     ffm_data.count++;
 
     nvm_save_ffm(ffm_data.snapshots, ffm_data.count);
