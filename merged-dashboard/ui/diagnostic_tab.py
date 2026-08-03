@@ -17,7 +17,8 @@ from PyQt6.QtWidgets import (
 
 from models.engine_state import EngineState
 from ui.gauges import RoundGauge, VerticalGauge
-from ui.session_bar import SystemPanel, WriteDataPanel, VehicleInfoWidget
+from ui.session_bar import SystemPanel, VehicleInfoWidget
+from ui.battery_panel import BatteryPanel
 
 DARK_BG = "#121212"
 PANEL_BG = "#18191C"
@@ -171,6 +172,7 @@ class DiagnosticTab(QWidget):
     programming_clicked = pyqtSignal()
     unlock_clicked = pyqtSignal()
     reset_clicked = pyqtSignal()
+    clear_dtc_clicked = pyqtSignal()
 
     def __init__(self, inject_fault_cb=None, parent: QWidget | None = None):
         super().__init__(parent)
@@ -198,11 +200,12 @@ class DiagnosticTab(QWidget):
         self.tach = RoundGauge(
             minimum=0, maximum=7000, unit="RPM", redline=5000,
             major_step=1000, value_format="{:.0f}", color="#F1F1F1",
-            redline_color="#EF4444",
+            redline_color="#EF4444", value_scale=0.86,
         )
         self.speedo = RoundGauge(
             minimum=0, maximum=240, unit="km/h",
             major_step=40, value_format="{:.0f}", color="#F1F1F1",
+            value_scale=0.86,
         )
         left_layout.addWidget(self._titled(self.tach, "TACHOMETER"))
         left_layout.addWidget(self._titled(self.speedo, "SPEEDOMETER"))
@@ -240,7 +243,7 @@ class DiagnosticTab(QWidget):
         for gauge in (self.temp_gauge, self.fuel_gauge, self.oil_gauge):
             gauge.set_disconnected()
 
-        center_layout.addWidget(secondary_panel, 5)
+        center_layout.addWidget(secondary_panel, 1)
 
         self.vehicle_info = VehicleInfoWidget()
         self.vehicle_info.setObjectName("vehicleInfo")
@@ -257,8 +260,8 @@ class DiagnosticTab(QWidget):
         )
         center_layout.addWidget(self.vehicle_info)
 
-        self.write_panel = WriteDataPanel()
-        center_layout.addWidget(self.write_panel, 3)
+        self.battery_panel = BatteryPanel()
+        center_layout.addWidget(self.battery_panel, 1)
 
         right_col = QWidget()
         right_layout = QVBoxLayout(right_col)
@@ -289,6 +292,8 @@ class DiagnosticTab(QWidget):
         faults = [
             ("RPM", "RPM"), ("TEMP", "Temp"), ("VSS", "VSS"),
             ("FUEL_LEVEL", "Fuel"), ("OIL_PRESS", "Oil"),
+            ("BATT_I", "Batt I"), ("BATT_V", "Batt V"),
+            ("BATT_SOC", "Batt SOC"), ("BATT_T", "Batt T"),
         ]
         self._fault_sig_buttons = {}
         self._selected_signal = None
@@ -429,6 +434,7 @@ class DiagnosticTab(QWidget):
         self.system_panel.programming_clicked.connect(self.programming_clicked.emit)
         self.system_panel.unlock_clicked.connect(self.unlock_clicked.emit)
         self.system_panel.reset_clicked.connect(self.reset_clicked.emit)
+        self.system_panel.clear_dtc_clicked.connect(self.clear_dtc_clicked.emit)
 
         content_layout.addWidget(left_col, 0, 0)
         content_layout.addWidget(center_col, 0, 1)

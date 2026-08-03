@@ -23,6 +23,3 @@ ZBUS_CHAN_DEFINE(diag_cmd_chan,
     ZBUS_OBSERVERS(),
     ZBUS_MSG_INIT(0)
 );
-
-/* Total CPU load global */
-volatile float g_cpu_load = 0.0f;

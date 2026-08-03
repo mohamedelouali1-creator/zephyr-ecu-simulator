@@ -1,5 +1,6 @@
 build/
 build_esp32/
+build_test/
 twister-out/
 .venv/
 __pycache__/
@@ -7,3 +8,5 @@ __pycache__/
 .DS_Store
 .vscode/
 .idea/
+export/
+tools/__pycache__/

@@ -1,4 +1,5 @@
 #include "control_server.h"
+#include "uds_core.h"
 #include "../state/state_vector.h"
 #include "../engine/engine_ecu.h"
 #include <zephyr/sys/printk.h>
@@ -78,9 +79,11 @@ static void handle_control_client(int client_sock)
                     send_str(client_sock, "ERROR INVALID\n");
                 }
             } else if (strcmp(buf, "ENGINE_START") == 0) {
+                uds_reset();
                 engine_model_start();
                 send_str(client_sock, "OK ENGINE_START\n");
             } else if (strcmp(buf, "ENGINE_STOP") == 0) {
+                uds_reset();
                 engine_model_stop();
                 send_str(client_sock, "OK ENGINE_STOP\n");
             } else if (strcmp(buf, "GET_STATE") == 0) {
@@ -144,11 +147,7 @@ static void control_thread_fn(void *arg1, void *arg2, void *arg3)
 
     printk("[CTRL] Listening on port %d\n", CONTROL_PORT);
 
-    uint64_t prev_idle = 0, prev_cpu_exec = 0;
-
     while (control_running) {
-        g_cpu_load = cpu_load_update(&prev_idle, &prev_cpu_exec);
-
         struct sockaddr_in client;
         socklen_t client_len = sizeof(client);
         int client_sock = zsock_accept(control_sock,

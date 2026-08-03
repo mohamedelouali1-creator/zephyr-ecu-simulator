@@ -1,0 +1,25 @@
+mainmenu "ECU Simulator"
+
+menu "ECU Simulator Options"
+
+config ENABLE_RGB_LED
+	bool "Enable RGB LED status indicator"
+	default y
+	select LED_STRIP
+	select SPI
+	help
+	  Enable the WS2812 RGB LED to visualize the system state:
+	  - violet : WiFi connected
+	  - blue   : Vehicle Announcement sent (UDP)
+	  - cyan   : UDS/TCP diagnostic session active
+	  - green  : host connected + simulation running
+	  - orange : a DTC is pending
+	  - red    : a DTC TestFailed is active
+	  - yellow : WiFi reconnecting
+	  - white  : booting
+
+endmenu
+
+menu "Zephyr"
+source "Kconfig.zephyr"
+endmenu

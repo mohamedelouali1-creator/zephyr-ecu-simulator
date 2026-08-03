@@ -24,6 +24,7 @@ class RoundGauge(QWidget):
         value_format: str = "{:.0f}",
         color: str = "#F1F1F1",
         redline_color: str = "#EF4444",
+        value_scale: float = 1.0,
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
@@ -35,6 +36,7 @@ class RoundGauge(QWidget):
         self._value_format = value_format
         self._color = QColor(color)
         self._redline_color = QColor(redline_color)
+        self._value_scale = value_scale
 
         self._value = minimum
         self._display_value = minimum
@@ -186,7 +188,7 @@ class RoundGauge(QWidget):
         center = rect.center()
         side = rect.width()
 
-        value_font = QFont("Segoe UI", max(10, int(side * 0.14)))
+        value_font = QFont("Segoe UI", max(10, int(side * 0.14 * self._value_scale)))
         value_font.setBold(True)
         painter.setFont(value_font)
         painter.setPen(QColor(TEXT_PRIMARY) if self._connected else QColor(TEXT_SECONDARY))

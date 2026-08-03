@@ -12,6 +12,7 @@
 #include "fault_injection.h"
 #include "state_vector.h"
 #include "../diag/dem.h"
+#include "../led/led_rgb.h"
 
 /* ------------------------------------------------------------------
  *  Thread configuration
@@ -21,8 +22,8 @@
 #define ECU_PRIORITY        K_PRIO_PREEMPT(5)
 #define ENGINE_PRIORITY     K_PRIO_PREEMPT(6)
 
-#define ECU_TICK_MS         100
-#define ENGINE_TICK_MS      100
+#define ECU_TICK_MS         20
+#define ENGINE_TICK_MS      20
 #define DT_ECU              ((float)ECU_TICK_MS / 1000.0f)
 #define DT_ENGINE           ((float)ENGINE_TICK_MS / 1000.0f)
 
@@ -113,11 +114,32 @@ static bool wifi_try_connect(const char *ssid, const char *psk)
     }
     if (k_sem_take(&wifi_connected_sem, K_SECONDS(15)) == 0) {
         printk("[WiFi] Connected successfully to '%s'\n", ssid);
+        led_rgb_set_wifi_ok(true);
+
+        /* Print IP address */
+        struct net_if *iface = net_if_get_default();
+        if (iface) {
+            struct in_addr ip_addr;
+            struct in_addr *got = net_if_ipv4_get_global_addr(
+                iface, NET_ADDR_PREFERRED);
+            if (got) {
+                memcpy(&ip_addr, got, sizeof(ip_addr));
+                printk("[WiFi] IP address: %d.%d.%d.%d\n",
+                       ip_addr.s_addr & 0xFF,
+                       (ip_addr.s_addr >> 8) & 0xFF,
+                       (ip_addr.s_addr >> 16) & 0xFF,
+                       (ip_addr.s_addr >> 24) & 0xFF);
+            } else {
+                printk("[WiFi] No IP address assigned yet\n");
+            }
+        }
+
         net_mgmt_del_event_callback(&wifi_cb);
         return true;
     }
 
     printk("[WiFi] Connection timeout to '%s', disconnecting...\n", ssid);
+    led_rgb_set_wifi_ok(false);
     net_mgmt_del_event_callback(&wifi_cb);
     net_mgmt(NET_REQUEST_WIFI_DISCONNECT, iface, NULL, 0);
     k_sleep(K_MSEC(500));
@@ -126,9 +148,11 @@ static bool wifi_try_connect(const char *ssid, const char *psk)
 
 static void wifi_connect_and_wait(void)
 {
-    if (wifi_try_connect("Slaoui", "11072004"))
-        return;
+    printk("[WiFi] Trying 'ZTE_2.4G_bpaqdR' first...\n");
     if (wifi_try_connect("ZTE_2.4G_bpaqdR", "@@ELOUALI1970"))
+        return;
+    printk("[WiFi] ZTE failed, trying 'Slaoui'...\n");
+    if (wifi_try_connect("Slaoui", "11072004"))
         return;
     printk("[WiFi] All WiFi networks failed\n");
 }
@@ -138,15 +162,18 @@ static struct k_work_delayable wifi_reconnect_work;
 static void wifi_reconnect_handler(struct k_work *work)
 {
     printk("[WiFi] Reconnecting...\n");
+    led_rgb_set_wifi_ok(false);
     struct net_if *iface = net_if_get_default();
     if (!iface) return;
 
     net_mgmt(NET_REQUEST_WIFI_DISCONNECT, iface, NULL, 0);
     k_sleep(K_MSEC(200));
 
-    if (wifi_try_connect("Slaoui", "11072004"))
+    printk("[WiFi] Reconnecting: trying 'ZTE_2.4G_bpaqdR'...\n");
+    if (wifi_try_connect("ZTE_2.4G_bpaqdR", "@@ELOUALI1970"))
         return;
-    wifi_try_connect("ZTE_2.4G_bpaqdR", "@@ELOUALI1970");
+    printk("[WiFi] ZTE reconnect failed, trying 'Slaoui'...\n");
+    wifi_try_connect("Slaoui", "11072004");
 }
 
 void wifi_reconnect_request(void)
@@ -261,12 +288,18 @@ static void print_ecu_state(const sensor_data_t *s, uint8_t gear,
     const char *mode_str = (d->drive_mode == DRIVE_MODE_CITY) ? "CITY" :
                            (d->drive_mode == DRIVE_MODE_HIGHWAY) ? "HIGHWAY" : "SPORT";
 
-    printk("\n--- ECU State --- RPM:%u T:%.1fC V:%.1fkm/h G:%u\n",
-           s->engine_rpm, (double)s->coolant_temp, (double)s->vehicle_speed, gear);
-    printk("Thr:%u%% Brk:%u%% Mode:%s\n",
-           d->throttle_pedal, d->brake_pedal, mode_str);
-    printk("Oil:%.1fbar Fuel:%u%%\n",
+    printk("\n========== ECU STATE ==========\n");
+    printk("  Engine  : RPM=%u  T=%.1fC  Oil=%.1fbar  Fuel=%u%%\n",
+           s->engine_rpm, (double)s->coolant_temp,
            (double)s->oil_pressure, s->fuel_level);
+    printk("  Vehicle : V=%.1fkm/h  Gear=%u  Mode=%s\n",
+           (double)s->vehicle_speed, gear, mode_str);
+    printk("  Pedals  : Thr=%u%%  Brk=%u%%\n",
+           d->throttle_pedal, d->brake_pedal);
+    printk("  Battery : SOC=%.1f%%  V=%.2fV  I=%+.1fA  T=%.1fC\n",
+           (double)s->battery_soc, (double)s->battery_voltage,
+           (double)s->battery_current, (double)s->battery_temp);
+    printk("===============================\n");
 }
 
 /* Shared driver command cache (written by ECU thread, read by engine thread for display) */
@@ -295,6 +328,13 @@ static void engine_thread_entry(void *arg1, void *arg2, void *arg3)
     float load_torque = 0.0f;
     float fan_pwm = 0.0f;
 
+    /* Battery state */
+    float battery_soc      = 80.0f;
+    float battery_voltage  = 12.6f;
+    float battery_current  = 0.0f;
+    float battery_temp     = PLANT_TEMP_AMBIENT;
+    float battery_health   = 100.0f;
+
     /* Cache local des actionneurs (dernière valeur reçue via k_msgq) */
     actuator_cmd_t act_cmd = {
         .throttle_actual   = 0.0f,
@@ -322,6 +362,11 @@ static void engine_thread_entry(void *arg1, void *arg2, void *arg3)
                 engine_torque    = 0.0f;
                 load_torque      = 0.0f;
                 fan_pwm          = 0.0f;
+                battery_soc      = 80.0f;
+                battery_voltage  = 12.6f;
+                battery_current  = 0.0f;
+                battery_temp     = PLANT_TEMP_AMBIENT;
+                battery_health   = 100.0f;
                 idle_integral    = 0.0f;
                 idle_prev_error  = 0.0f;
                 fan_integral     = 0.0f;
@@ -330,6 +375,8 @@ static void engine_thread_entry(void *arg1, void *arg2, void *arg3)
                 auto_gear        = 1;
                 gear_cooldown    = 0;
                 was_running      = true;
+
+                dem_start_new_cycle();
             }
 
             /* Consommer la dernière commande actionneur (K_NO_WAIT) */
@@ -458,20 +505,60 @@ static void engine_thread_entry(void *arg1, void *arg2, void *arg3)
                 }
             }
 
+            if (fuel_level_truth == 10) {
+                fuel_level_truth = 50;
+                printk("[ECU] Fuel level reached 10%%, auto-refill to 50%%\n");
+            }
+
+            /* --- Batterie (alternateur + charge + SOC + tension + temp) --- */
+            {
+                float alt_power = engine_plant_compute_alternator_power(current_rpm);
+
+                /* Charges réalistes:
+                 *   Engine OFF: parasitic drain (horloge, mémoire ECU) ≈ 0.5A
+                 *   Engine ON idle: ECU + injecteurs + pompe + allumage ≈ 15A
+                 *   Engine ON + vitesse: + éclairage + instruments ≈ 20A
+                 */
+                float load_current;
+                if (!engine_started) {
+                    load_current = BATTERY_PARASITIC_LOAD_A;
+                    alt_power = 0.0f;
+                } else if (current_speed > 5.0f) {
+                    load_current = BATTERY_DRIVING_LOAD_A;
+                } else {
+                    load_current = BATTERY_BASE_LOAD_A;
+                }
+
+                float new_soc, new_current, new_voltage;
+                engine_plant_compute_battery(alt_power, load_current,
+                                             battery_soc, battery_temp,
+                                             DT_ENGINE, &new_soc,
+                                             &new_current, &new_voltage);
+                battery_soc     = new_soc;
+                battery_current = new_current;
+                battery_voltage = new_voltage;
+
+                /* Thermique batterie: I²·R losses */
+                float power_loss = battery_current * battery_current * BATTERY_R_INTERNAL;
+                battery_temp = engine_plant_compute_battery_temp(power_loss, battery_temp, DT_ENGINE);
+            }
+
             /* Appliquer les overrides de fault injection au plant.
              * RPM/TEMP/SPEED/OIL: modifient les variables physics directement,
              *   elles sont recalculées chaque tick donc récupèrent naturellement.
              * FUEL_LEVEL: ne PAS modifier fuel_level_truth (counter monotonique),
-             *   utiliser un reported_value séparé. */
+             *   utiliser un reported_value séparé.
+             * BATTERY: ne PAS modifier les variables physics (SOC accumule,
+             *   temp évolue, current influence le modèle thermique).
+             *   Utiliser des reported_value séparés.              */
+            float temp_reported = current_temp;
             {
                 float tmp_f;
                 tmp_f = current_rpm;
                 fault_inject_apply(INJECT_RPM, &tmp_f);
                 current_rpm = tmp_f;
 
-                tmp_f = current_temp;
-                fault_inject_apply(INJECT_TEMP, &tmp_f);
-                current_temp = tmp_f;
+                fault_inject_apply(INJECT_TEMP, &temp_reported);
 
                 tmp_f = current_speed;
                 fault_inject_apply(INJECT_SPEED, &tmp_f);
@@ -485,19 +572,32 @@ static void engine_thread_entry(void *arg1, void *arg2, void *arg3)
             fault_inject_apply(INJECT_FUEL_LEVEL, &fuel_level_reported);
             uint8_t fuel_level_out = (uint8_t)fuel_level_reported;
 
+            float batt_soc_reported     = battery_soc;
+            float batt_voltage_reported = battery_voltage;
+            float batt_current_reported = battery_current;
+            float batt_temp_reported    = battery_temp;
+            fault_inject_apply(INJECT_BATT_SOC,     &batt_soc_reported);
+            fault_inject_apply(INJECT_BATT_VOLTAGE,  &batt_voltage_reported);
+            fault_inject_apply(INJECT_BATT_CURRENT,  &batt_current_reported);
+            fault_inject_apply(INJECT_BATT_TEMP,     &batt_temp_reported);
+
             /* Publier les données capteurs vers ECU via k_msgq */
             sensor_data_t sdata = {
                 .engine_rpm       = (uint16_t)current_rpm,
                 .vehicle_speed    = current_speed,
-                .coolant_temp     = current_temp,
+                .coolant_temp     = temp_reported,
                 .oil_pressure     = oil_pressure,
                 .fuel_level       = fuel_level_out,
+                .battery_soc      = batt_soc_reported,
+                .battery_voltage  = batt_voltage_reported,
+                .battery_current  = batt_current_reported,
+                .battery_temp     = batt_temp_reported,
             };
             k_msgq_purge(&sensor_data_q);
             k_msgq_put(&sensor_data_q, &sdata, K_NO_WAIT);
 
             /* --- Log périodique (toutes les ~3s) --- */
-            if (++log_ticks >= 30) {
+            if (++log_ticks >= 150) {
                 log_ticks = 0;
                 print_ecu_state(&sdata, auto_gear, &drv_cmd);
             }
@@ -505,7 +605,7 @@ static void engine_thread_entry(void *arg1, void *arg2, void *arg3)
             /* Publier l'état complet vers UDS/DEM via Zbus */
             ecu_state_zbus_t zbus_state = {
                 .engine_rpm       = (uint16_t)current_rpm,
-                .coolant_temp     = current_temp,
+                .coolant_temp     = temp_reported,
                 .vehicle_speed    = current_speed,
                 .oil_pressure     = oil_pressure,
                 .fuel_level       = fuel_level_out,
@@ -516,11 +616,11 @@ static void engine_thread_entry(void *arg1, void *arg2, void *arg3)
                 .brake_actual     = brake_val,
                 .drive_mode_actual= act_cmd.drive_mode_actual,
                 .gear             = auto_gear,
-                .battery_soc      = 0.0f,
-                .battery_voltage  = 0.0f,
-                .battery_current  = 0.0f,
-                .battery_temp     = 0.0f,
-                .battery_health   = 0.0f,
+                .battery_soc      = batt_soc_reported,
+                .battery_voltage  = batt_voltage_reported,
+                .battery_current  = batt_current_reported,
+                .battery_temp     = batt_temp_reported,
+                .battery_health   = battery_health,
             };
 
             memcpy(zbus_state.vin, ecu_vin, VIN_LEN + 1);
@@ -530,20 +630,50 @@ static void engine_thread_entry(void *arg1, void *arg2, void *arg3)
             dem_report_event(DTC_RPM, 0x11,
                 zbus_state.engine_rpm > ENGINE_RPM_THRESHOLD);
             dem_report_event(DTC_COOLANT_TEMP, 0x11,
-                zbus_state.coolant_temp > ENGINE_TEMP_THRESHOLD);
+                zbus_state.coolant_temp < ENGINE_TEMP_LOW_THRESH
+                || zbus_state.coolant_temp > ENGINE_TEMP_HIGH_THRESH);
             dem_report_event(DTC_VSS, 0x11,
-                zbus_state.vehicle_speed < VSS_ZERO_THRESHOLD
+                (zbus_state.vehicle_speed < VSS_ZERO_THRESHOLD
+                 || zbus_state.vehicle_speed > VSS_HIGH_THRESHOLD)
                 && zbus_state.engine_rpm > 1000);
             dem_report_event(DTC_FUEL_LEVEL, 0x11,
                 zbus_state.fuel_level <= FUEL_LEVEL_LOW_THRESH);
             dem_report_event(DTC_OIL_PRESS, 0x11,
-                zbus_state.oil_pressure < OIL_PRESS_LOW_THRESH
-                && zbus_state.engine_rpm > 1000);
+                (zbus_state.oil_pressure < OIL_PRESS_LOW_THRESH
+                 || zbus_state.oil_pressure > OIL_PRESS_HIGH_THRESH)
+                && zbus_state.engine_rpm > 500);
+            dem_report_event(DTC_BATT_CURRENT, 0x11,
+                zbus_state.battery_current < BATT_CURRENT_ZERO_THRESH
+                && zbus_state.engine_rpm > 800);
+            dem_report_event(DTC_BATT_VOLTAGE, 0x11,
+                zbus_state.battery_voltage < BATT_VOLTAGE_LOW_THRESH);
+            dem_report_event(DTC_BATT_SOC, 0x11,
+                zbus_state.battery_soc < BATT_SOC_LOW_THRESH);
+            dem_report_event(DTC_BATT_TEMP, 0x11,
+                zbus_state.battery_temp < BATT_TEMP_LOW_THRESH
+                || zbus_state.battery_temp > BATT_TEMP_HIGH_THRESH);
 
             zbus_chan_pub(&ecu_state_chan, &zbus_state, K_NO_WAIT);
 
             fault_inject_tick();
         } else {
+            if (was_running) {
+                ecu_state_zbus_t stop_state = {0};
+                stop_state.engine_rpm       = 0;
+                stop_state.coolant_temp     = PLANT_TEMP_AMBIENT;
+                stop_state.vehicle_speed    = 0.0f;
+                stop_state.oil_pressure     = 0.0f;
+                stop_state.fuel_level       = 0;
+                stop_state.gear             = 1;
+                stop_state.battery_soc      = battery_soc;
+                stop_state.battery_voltage  = battery_voltage;
+                stop_state.battery_current  = battery_current;
+                stop_state.battery_temp     = battery_temp;
+                stop_state.battery_health   = battery_health;
+                memcpy(stop_state.vin, ecu_vin, VIN_LEN + 1);
+                memcpy(stop_state.mac, ecu_mac, 6);
+                zbus_chan_pub(&ecu_state_chan, &stop_state, K_NO_WAIT);
+            }
             was_running = false;
         }
         k_msleep(ENGINE_TICK_MS);

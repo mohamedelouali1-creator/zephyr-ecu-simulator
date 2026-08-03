@@ -38,8 +38,9 @@ void fault_inject_tick(void)
 
 bool fault_inject_is_active(uint8_t sig_id)
 {
-    if (sig_id < 0x01 || sig_id > 0x05) return false;
+    if (sig_id < 0x01 || sig_id > 0x09) return false;
     fault_signal_t sig = (fault_signal_t)(sig_id - 1);
+    if (sig >= INJECT_COUNT) return false;
     return entries[sig].active;
 }
 

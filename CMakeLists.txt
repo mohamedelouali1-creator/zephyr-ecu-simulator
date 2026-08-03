@@ -15,6 +15,7 @@ target_sources(app PRIVATE
     src/comm/doip_server.c
     src/comm/uds_core.c
     src/comm/control_server.c
+    src/led/led_rgb.c
 )
 
 target_include_directories(app PRIVATE 
@@ -22,4 +23,5 @@ target_include_directories(app PRIVATE
     src/engine
     src/diag
     src/comm
+    src/led
 )

@@ -86,7 +86,6 @@ void uds_test_set_security(bool unlocked);
 #define DID_BATT_VOLTAGE     0x200C
 #define DID_BATT_CURRENT     0x200D
 #define DID_BATT_TEMP        0x200E
-#define DID_CPU_LOAD         0x2014
 #define DID_VIN              0xF190
 #define DID_MAC              0xF1A0
 #define DID_WIFI_SSID        0xF1B0
@@ -99,12 +98,16 @@ void uds_test_set_security(bool unlocked);
 #define UDS_SIG_ID_SPEED             0x03
 #define UDS_SIG_ID_OIL_PRESSURE      0x04
 #define UDS_SIG_ID_FUEL_LEVEL        0x05
+#define UDS_SIG_ID_BATT_CURRENT      0x06
+#define UDS_SIG_ID_BATT_VOLTAGE      0x07
+#define UDS_SIG_ID_BATT_SOC          0x08
+#define UDS_SIG_ID_BATT_TEMP         0x09
 #define UDS_SIG_ID_THROTTLE_PEDAL    0x0B
 #define UDS_SIG_ID_BRAKE_PEDAL       0x0C
 #define UDS_SIG_ID_THROTTLE_ACTUAL   0x0D
 #define UDS_SIG_ID_BRAKE_ACTUAL      0x0E
 #define UDS_SIG_ID_DRIVE_MODE        0x0F
-#define UDS_SIG_ID_MAX               0x0F
+#define UDS_SIG_ID_MAX               0x09
 
 /* Injection types for RID 0xFF00 */
 #define INJ_TYPE_STUCK       0x00

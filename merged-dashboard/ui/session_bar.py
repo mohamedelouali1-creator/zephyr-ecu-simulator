@@ -726,33 +726,31 @@ class WriteDataPanel(QFrame):
         )
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(14, 12, 14, 12)
-        outer.setSpacing(8)
+        outer.setContentsMargins(10, 6, 10, 6)
+        outer.setSpacing(4)
 
         title = QLabel("WRITE BY IDENTIFIER (0x2E)")
         title.setStyleSheet(
-            f"color: {TEXT_SECONDARY}; font-size: 10px; font-weight: 700; letter-spacing: 1px;"
+            f"color: {TEXT_SECONDARY}; font-size: 9px; font-weight: 700; letter-spacing: 1px;"
         )
         outer.addWidget(title)
 
         presets_row = QHBoxLayout()
         presets_row.setSpacing(4)
-        self._preset_mode = QPushButton("Drive Mode")
         self._preset_session = QPushButton("Session")
         self._preset_security = QPushButton("Security")
         self._preset_dtc = QPushButton("DTC Status")
         self._preset_vin = QPushButton("VIN")
         self._preset_wifi = QPushButton("WiFi")
         self._preset_custom = QPushButton("Custom")
-        for btn in (self._preset_mode, self._preset_session, self._preset_security,
+        for btn in (self._preset_session, self._preset_security,
                     self._preset_dtc, self._preset_vin, self._preset_wifi, self._preset_custom):
             btn.setStyleSheet(_SMALL_BTN)
-            btn.setMaximumHeight(28)
+            btn.setMaximumHeight(24)
             presets_row.addWidget(btn)
         outer.addLayout(presets_row)
 
         self._stack = QStackedWidget()
-        self._mode_page = _ModeBuilder()
         self._session_page = _SessionBuilder()
         self._security_page = _SecurityBuilder()
         self._dtc_page = _DTCBuilder()
@@ -760,12 +758,12 @@ class WriteDataPanel(QFrame):
         self._wifi_page = _WiFiBuilder()
         self._custom_page = _CustomBuilder()
 
-        for page in (self._mode_page, self._session_page, self._security_page,
+        for page in (self._session_page, self._security_page,
                      self._dtc_page, self._vin_page, self._wifi_page, self._custom_page):
             page.write_requested.connect(self._forward_write)
             self._stack.addWidget(page)
 
-        self._stack.setCurrentIndex(6)
+        self._stack.setCurrentIndex(5)
         outer.addWidget(self._stack)
 
         self._write_result_label = QLabel("")
@@ -779,7 +777,7 @@ class WriteDataPanel(QFrame):
 
         ota_title = QLabel("FIRMWARE OTA (0x34 / 0x36 / 0x37)")
         ota_title.setStyleSheet(
-            f"color: {TEXT_SECONDARY}; font-size: 10px; font-weight: 700; letter-spacing: 1px;"
+            f"color: {TEXT_SECONDARY}; font-size: 9px; font-weight: 700; letter-spacing: 1px;"
         )
         outer.addWidget(ota_title)
 
@@ -788,13 +786,13 @@ class WriteDataPanel(QFrame):
             "The ECU must be in Programming session with SecurityAccess unlocked."
         )
         ota_desc.setWordWrap(True)
-        ota_desc.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 10px;")
+        ota_desc.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 9px;")
         outer.addWidget(ota_desc)
 
         ota_row = QHBoxLayout()
         self._ota_btn = QPushButton("Start OTA")
         self._ota_btn.setStyleSheet(_SMALL_BTN)
-        self._ota_btn.setMaximumHeight(28)
+        self._ota_btn.setMaximumHeight(24)
         ota_row.addWidget(self._ota_btn)
         ota_row.addStretch(1)
 
@@ -807,13 +805,12 @@ class WriteDataPanel(QFrame):
 
         self._ota_btn.clicked.connect(self.ota_clicked.emit)
 
-        self._preset_mode.clicked.connect(lambda: self._stack.setCurrentIndex(0))
-        self._preset_session.clicked.connect(lambda: self._stack.setCurrentIndex(1))
-        self._preset_security.clicked.connect(lambda: self._stack.setCurrentIndex(2))
-        self._preset_dtc.clicked.connect(lambda: self._stack.setCurrentIndex(3))
-        self._preset_vin.clicked.connect(lambda: self._stack.setCurrentIndex(4))
-        self._preset_wifi.clicked.connect(lambda: self._stack.setCurrentIndex(5))
-        self._preset_custom.clicked.connect(lambda: self._stack.setCurrentIndex(6))
+        self._preset_session.clicked.connect(lambda: self._stack.setCurrentIndex(0))
+        self._preset_security.clicked.connect(lambda: self._stack.setCurrentIndex(1))
+        self._preset_dtc.clicked.connect(lambda: self._stack.setCurrentIndex(2))
+        self._preset_vin.clicked.connect(lambda: self._stack.setCurrentIndex(3))
+        self._preset_wifi.clicked.connect(lambda: self._stack.setCurrentIndex(4))
+        self._preset_custom.clicked.connect(lambda: self._stack.setCurrentIndex(5))
 
     def _forward_write(self, did: str, data: str) -> None:
         self.write_data_clicked.emit(did, data)

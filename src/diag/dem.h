@@ -10,17 +10,31 @@
 #define DEM_AGING_THRESHOLD    10
 
 /* Seuils DTC existants */
-#define ENGINE_RPM_THRESHOLD  6000
-#define ENGINE_TEMP_THRESHOLD 145.0f
-#define VSS_ZERO_THRESHOLD    0.0f
-#define FUEL_LEVEL_LOW_THRESH 0
-#define OIL_PRESS_LOW_THRESH  0.5f
+#define ENGINE_RPM_THRESHOLD    6000
+#define ENGINE_TEMP_LOW_THRESH  10.0f
+#define ENGINE_TEMP_HIGH_THRESH 145.0f
+#define VSS_ZERO_THRESHOLD      0.0f
+#define VSS_HIGH_THRESHOLD      220.0f
+#define FUEL_LEVEL_LOW_THRESH   5
+#define OIL_PRESS_LOW_THRESH    0.5f
+#define OIL_PRESS_HIGH_THRESH  10.0f
+
+/* Seuils DTC batterie */
+#define BATT_SOC_LOW_THRESH      5.0f   /* SOC < 5% → batterie morte */
+#define BATT_VOLTAGE_LOW_THRESH  5.0f   /* V < 5V → capteur ou circuit ouvert */
+#define BATT_TEMP_LOW_THRESH    10.0f   /* T < 10°C → défaillant */
+#define BATT_TEMP_HIGH_THRESH  145.0f   /* T > 145°C → défaillant */
+#define BATT_CURRENT_ZERO_THRESH (-200.0f)   /* I < -200A → décharge excessive (hors plage normale) */
 
 #define DTC_RPM            0x021900   /* P0219 — Engine RPM Out of Range */
 #define DTC_COOLANT_TEMP   0x021700   /* P0217 — Coolant Temp High */
 #define DTC_VSS            0x000500   /* P0500 — Vehicle Speed Sensor */
 #define DTC_FUEL_LEVEL     0x000461   /* P0461 — Fuel Level Sensor */
 #define DTC_OIL_PRESS      0x000520   /* P0520 — Oil Pressure Sensor */
+#define DTC_BATT_CURRENT   0x000621   /* P0621 — Battery Current Sensor */
+#define DTC_BATT_VOLTAGE   0x000622   /* P0622 — Battery Voltage Sensor */
+#define DTC_BATT_SOC       0x000623   /* P0623 — Battery SOC Sensor */
+#define DTC_BATT_TEMP      0x000624   /* P0624 — Battery Temperature Sensor */
 
 #define DTC_STATUS_TEST_FAILED                      0x01
 #define DTC_STATUS_TEST_FAILED_THIS_OP_CYCLE        0x02

@@ -1,18 +1,21 @@
 #include "ffm.h"
 #include "nvm.h"
 #include <string.h>
+#include <zephyr/kernel.h>
 
 static struct {
     ff_snapshot_t snapshots[FFM_MAX_SNAPSHOTS];
     uint8_t       count;
 } ffm_data;
 
-static uint32_t global_cycle_count = 0;
+static uint32_t ffm_now_sec(void)
+{
+    return (uint32_t)(k_uptime_get() / 1000);
+}
 
 void ffm_init(void)
 {
     memset(&ffm_data, 0, sizeof(ffm_data));
-    global_cycle_count = 0;
 
     ffm_data.count = nvm_load_ffm(ffm_data.snapshots, FFM_MAX_SNAPSHOTS);
     if (ffm_data.count > 0) {
@@ -22,7 +25,6 @@ void ffm_init(void)
 
 void ffm_increment_cycle(void)
 {
-    global_cycle_count++;
 }
 
 bool ffm_capture(uint32_t code, uint8_t ftb, uint16_t rpm, float temp, float speed,
@@ -38,7 +40,7 @@ bool ffm_capture(uint32_t code, uint8_t ftb, uint16_t rpm, float temp, float spe
             s->ff_speed = speed;
             s->ff_oil_pressure = oil_pressure;
             s->ff_fuel_level = fuel_level;
-            s->ff_timestamp_cycles = global_cycle_count;
+            s->ff_timestamp_cycles = ffm_now_sec();
             s->ff_throttle = throttle;
             s->ff_brake = brake;
             s->ff_batt_soc = batt_soc;
@@ -60,7 +62,7 @@ bool ffm_capture(uint32_t code, uint8_t ftb, uint16_t rpm, float temp, float spe
     s->ff_speed = speed;
     s->ff_oil_pressure = oil_pressure;
     s->ff_fuel_level = fuel_level;
-    s->ff_timestamp_cycles = global_cycle_count;
+    s->ff_timestamp_cycles = ffm_now_sec();
     s->ff_throttle = throttle;
     s->ff_brake = brake;
     s->ff_batt_soc = batt_soc;

@@ -1,6 +1,7 @@
 #include "doip_server.h"
 #include "uds_core.h"
 #include "../state/state_vector.h"
+#include "../led/led_rgb.h"
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/net/socket.h>
@@ -203,6 +204,7 @@ static void handle_tcp_client(void *arg1, void *arg2, void *arg3)
     client_logical_address = 0;
 
     printk("[DoIP] TCP client connected\n");
+    led_rgb_set_tcp_connected(true);
 
     while (doip_running) {
         if (handle_tcp_frame(client_sock) < 0) {
@@ -212,6 +214,7 @@ static void handle_tcp_client(void *arg1, void *arg2, void *arg3)
     }
 
     routing_active = false;
+    led_rgb_set_tcp_connected(false);
     zsock_close(client_sock);
 }
 
@@ -275,7 +278,9 @@ static void doip_thread_fn(void *arg1, void *arg2, void *arg3)
 
     /* --- Boucle poll (UDP + accept TCP) --- */
 
+    uint32_t poll_cycles = 0;
     while (doip_running) {
+        poll_cycles++;
 
         struct zsock_pollfd fds[2];
 
@@ -291,11 +296,16 @@ static void doip_thread_fn(void *arg1, void *arg2, void *arg3)
         if (ret < 0) {
             if (errno == EINTR)
                 continue;
-            printk("[DoIP] poll error: %d\n", errno);
+            printk("[DoIP] poll error: %d (errno=%d)\n", ret, errno);
             break;
         }
-        if (ret == 0)
+        if (ret == 0) {
+            if (poll_cycles % 30 == 0)
+                printk("[DoIP] poll timeout (cycle %u), no data\n", poll_cycles);
             continue;
+        }
+        printk("[DoIP] poll returned %d events (TCP=0x%04X UDP=0x%04X)\n",
+               ret, fds[0].revents, fds[1].revents);
 
         /* UDP : Vehicle Identification Request */
         if (fds[1].revents & ZSOCK_POLLIN) {
@@ -306,19 +316,44 @@ static void doip_thread_fn(void *arg1, void *arg2, void *arg3)
 
             int n = zsock_recvfrom(udp_sock, buf, sizeof(buf), 0,
                                    (struct sockaddr *)&client, &client_len);
-            if (n >= DOIP_HEADER_LEN) {
-                doip_header_t *hdr = (doip_header_t *)buf;
-                if (doip_header_validate(hdr) == 0) {
+            if (n < 0) {
+                printk("[DoIP] UDP recvfrom error: %d (errno=%d)\n", n, errno);
+            } else {
+                printk("[DoIP] UDP recvfrom: %d bytes from %d.%d.%d.%d:%d\n", n,
+                       client.sin_addr.s_addr & 0xFF,
+                       (client.sin_addr.s_addr >> 8) & 0xFF,
+                       (client.sin_addr.s_addr >> 16) & 0xFF,
+                       (client.sin_addr.s_addr >> 24) & 0xFF,
+                       ntohs(client.sin_port));
+                if (n >= DOIP_HEADER_LEN) {
+                    doip_header_t *hdr = (doip_header_t *)buf;
                     uint16_t pt = sys_be16_to_cpu(hdr->payload_type);
-                    if (pt == DOIP_PT_VEHICLE_ID_REQ) {
-                        uint8_t ann[DOIP_ANNOUNCE_PAYLOAD_LEN];
-                        uint16_t ann_len;
-                        build_vehicle_announcement(ann, &ann_len);
-                        udp_reply(udp_sock, (struct sockaddr *)&client,
-                                  client_len, DOIP_PT_VEHICLE_ANNOUNC,
-                                  ann, ann_len);
-                        printk("[DoIP] Vehicle Announcement sent\n");
+                    printk("[DoIP] UDP header: ver=0x%02X inv=0x%02X pt=0x%04X len=%u\n",
+                           hdr->protocol_version, hdr->inverse_version, pt,
+                           sys_be32_to_cpu(hdr->payload_length));
+                    if (doip_header_validate(hdr) == 0) {
+                        if (pt == DOIP_PT_VEHICLE_ID_REQ) {
+                            printk("[DoIP] Vehicle Identification Request received\n");
+                            uint8_t ann[DOIP_ANNOUNCE_PAYLOAD_LEN];
+                            uint16_t ann_len;
+                            build_vehicle_announcement(ann, &ann_len);
+                            printk("[DoIP] Sending Vehicle Announcement (%u bytes)\n", ann_len);
+                            int ret = udp_reply(udp_sock, (struct sockaddr *)&client,
+                                       client_len, DOIP_PT_VEHICLE_ANNOUNC,
+                                       ann, ann_len);
+                            if (ret >= 0)
+                                printk("[DoIP] Vehicle Announcement sent OK\n");
+                            printk("[DoIP] Vehicle Announcement sent (ret=%d)\n", ret);
+                        } else {
+                            printk("[DoIP] Ignoring UDP payload type 0x%04X\n", pt);
+                        }
+                    } else {
+                        printk("[DoIP] Invalid DoIP header: ver=0x%02X inv=0x%02X\n",
+                               hdr->protocol_version, hdr->inverse_version);
                     }
+                } else {
+                    printk("[DoIP] UDP packet too short: %d bytes (need %d)\n",
+                           n, DOIP_HEADER_LEN);
                 }
             }
         }

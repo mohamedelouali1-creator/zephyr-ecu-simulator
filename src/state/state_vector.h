@@ -91,25 +91,6 @@ extern struct k_msgq driver_cmd_q;
 extern struct k_msgq actuator_cmd_q;
 extern struct k_msgq sensor_data_q;
 
-extern volatile float g_cpu_load;
-
-/* Helper: compute total CPU load (idle→total) as a delta. */
-static inline float cpu_load_update(uint64_t *prev_idle, uint64_t *prev_exec)
-{
-    k_thread_runtime_stats_t cpu_stats;
-    if (k_thread_runtime_stats_cpu_get(0, &cpu_stats) != 0) {
-        return 0.0f;
-    }
-    uint64_t delta_idle = cpu_stats.idle_cycles  - *prev_idle;
-    uint64_t delta_exec = cpu_stats.execution_cycles - *prev_exec;
-    *prev_idle = cpu_stats.idle_cycles;
-    *prev_exec = cpu_stats.execution_cycles;
-    if (delta_exec == 0) {
-        return 0.0f;
-    }
-    return (1.0f - (float)delta_idle / (float)delta_exec) * 100.0f;
-}
-
 ZBUS_CHAN_DECLARE(ecu_state_chan);
 ZBUS_CHAN_DECLARE(diag_cmd_chan);
 

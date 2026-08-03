@@ -318,7 +318,8 @@ static void build_19_04_rsp(uint32_t dtc, uint8_t record_num, uint8_t status,
                             uint16_t rpm, float temp, float speed,
                             float oil, uint8_t fuel, uint8_t throttle, uint8_t brake,
                             float batt_soc, float batt_voltage,
-                            float batt_current, float batt_temp)
+                            float batt_current, float batt_temp,
+                            uint32_t timestamp_s, uint32_t current_uptime)
 {
     int16_t temp_int = (int16_t)(temp * 10.0f + 0.5f);
     uint16_t speed_int = (uint16_t)(speed * 10.0f + 0.5f);
@@ -365,6 +366,14 @@ static void build_19_04_rsp(uint32_t dtc, uint8_t record_num, uint8_t status,
     resp_buf[rsp_len++] = (uint8_t)(btemp_be >> 16);
     resp_buf[rsp_len++] = (uint8_t)(btemp_be >> 8);
     resp_buf[rsp_len++] = (uint8_t)(btemp_be);
+    resp_buf[rsp_len++] = (uint8_t)(timestamp_s >> 24);
+    resp_buf[rsp_len++] = (uint8_t)(timestamp_s >> 16);
+    resp_buf[rsp_len++] = (uint8_t)(timestamp_s >> 8);
+    resp_buf[rsp_len++] = (uint8_t)(timestamp_s);
+    resp_buf[rsp_len++] = (uint8_t)(current_uptime >> 24);
+    resp_buf[rsp_len++] = (uint8_t)(current_uptime >> 16);
+    resp_buf[rsp_len++] = (uint8_t)(current_uptime >> 8);
+    resp_buf[rsp_len++] = (uint8_t)(current_uptime);
 }
 
 static void handle_19_04(uint32_t dtc, uint8_t record_num)
@@ -391,13 +400,16 @@ static void handle_19_04(uint32_t dtc, uint8_t record_num)
 
     ecu_state_zbus_t state = uds_read_ecu_state();
 
+    uint32_t now_s = (uint32_t)(k_uptime_get() / 1000);
+
     if (found) {
         build_19_04_rsp(dtc, record_num, status,
                         found->ff_rpm, found->ff_temp, found->ff_speed,
                         found->ff_oil_pressure, found->ff_fuel_level,
                         found->ff_throttle, found->ff_brake,
                         found->ff_batt_soc, found->ff_batt_voltage,
-                        found->ff_batt_current, found->ff_batt_temp);
+                        found->ff_batt_current, found->ff_batt_temp,
+                        found->ff_timestamp_cycles, now_s);
         return;
     }
 
@@ -417,7 +429,8 @@ static void handle_19_04(uint32_t dtc, uint8_t record_num)
                     state.battery_soc,
                     state.battery_voltage,
                     state.battery_current,
-                    state.battery_temp);
+                    state.battery_temp,
+                    now_s, now_s);
 }
 
 static void handle_19_50(const uint8_t *data, uint16_t len)
@@ -489,74 +502,61 @@ static void handle_0x19(const uint8_t *data, uint16_t len)
 
 /* =================================================================
  * 0x22 – ReadDataByIdentifier
- * Request : 22 [DID_hi] [DID_lo]
- * Response: 62 [DID_hi] [DID_lo] [data...]
+ * Request : 22 [DID1_hi] [DID1_lo] [DID2_hi] [DID2_lo] ...
+ * Response: 62 [DID1_hi] [DID1_lo] [data1...] [DID2_hi] [DID2_lo] [data2...] ...
+ * Supports batch reads: multiple DIDs in a single request.
  * ================================================================ */
-static void handle_0x22(const uint8_t *data, uint16_t len)
+
+static bool encode_single_did(uint16_t did, const ecu_state_zbus_t *state)
 {
-    if (len < 2) { neg_rsp(UDS_SID_READ_DATA_BY_IDENTIFIER, UDS_NRC_IMLOIF); return; }
-
-    uint16_t did = ((uint16_t)data[0] << 8) | data[1];
-
-    rsp_len = 0;
-    resp_buf[rsp_len++] = UDS_SID_READ_DATA_BY_IDENTIFIER + UDS_SID_RESPONSE_BASE;
-    resp_buf[rsp_len++] = data[0];
-    resp_buf[rsp_len++] = data[1];
-
-    /* Lire l'état ECU depuis Zbus pour les DIDs capteurs */
-    ecu_state_zbus_t state = uds_read_ecu_state();
-
     switch (did) {
     case DID_ENGINE_RPM: {
-        uint16_t rpm = state.engine_rpm;
+        uint16_t rpm = state->engine_rpm;
         resp_buf[rsp_len++] = (uint8_t)(rpm >> 8);
         resp_buf[rsp_len++] = (uint8_t)(rpm);
-        break;
+        return true;
     }
     case DID_COOLANT_TEMP: {
-        float temp = state.coolant_temp;
-        uint32_t be = float_to_be32(temp);
+        uint32_t be = float_to_be32(state->coolant_temp);
         resp_buf[rsp_len++] = (uint8_t)(be >> 24);
         resp_buf[rsp_len++] = (uint8_t)(be >> 16);
         resp_buf[rsp_len++] = (uint8_t)(be >> 8);
         resp_buf[rsp_len++] = (uint8_t)(be);
-        break;
+        return true;
     }
     case DID_VEHICLE_SPEED: {
-        float speed = state.vehicle_speed;
-        uint32_t be = float_to_be32(speed);
+        uint32_t be = float_to_be32(state->vehicle_speed);
         resp_buf[rsp_len++] = (uint8_t)(be >> 24);
         resp_buf[rsp_len++] = (uint8_t)(be >> 16);
         resp_buf[rsp_len++] = (uint8_t)(be >> 8);
         resp_buf[rsp_len++] = (uint8_t)(be);
-        break;
+        return true;
     }
     case DID_OIL_PRESSURE: {
-        float oil = state.oil_pressure;
-        uint32_t be = float_to_be32(oil);
+        uint32_t be = float_to_be32(state->oil_pressure);
         resp_buf[rsp_len++] = (uint8_t)(be >> 24);
         resp_buf[rsp_len++] = (uint8_t)(be >> 16);
         resp_buf[rsp_len++] = (uint8_t)(be >> 8);
         resp_buf[rsp_len++] = (uint8_t)(be);
-        break;
+        return true;
     }
     case DID_FUEL_LEVEL: {
-        resp_buf[rsp_len++] = state.fuel_level;
-        break;
+        resp_buf[rsp_len++] = state->fuel_level;
+        return true;
     }
     case DID_GEAR: {
-        resp_buf[rsp_len++] = state.gear;
-        break;
+        resp_buf[rsp_len++] = state->gear;
+        return true;
     }
     case DID_VIN: {
         for (uint8_t i = 0; i < VIN_LEN; i++)
-            resp_buf[rsp_len++] = (uint8_t)state.vin[i];
-        break;
+            resp_buf[rsp_len++] = (uint8_t)state->vin[i];
+        return true;
     }
     case DID_MAC: {
         for (uint8_t i = 0; i < 6; i++)
-            resp_buf[rsp_len++] = state.mac[i];
-        break;
+            resp_buf[rsp_len++] = state->mac[i];
+        return true;
     }
     case DID_WIFI_SSID: {
         char buf[WIFI_SSID_MAX] = {0};
@@ -564,7 +564,7 @@ static void handle_0x22(const uint8_t *data, uint16_t len)
             for (uint8_t i = 0; buf[i] && i < sizeof(buf); i++)
                 resp_buf[rsp_len++] = (uint8_t)buf[i];
         }
-        break;
+        return true;
     }
     case DID_WIFI_PSK: {
         char buf[WIFI_PSK_MAX] = {0};
@@ -572,70 +572,93 @@ static void handle_0x22(const uint8_t *data, uint16_t len)
             for (uint8_t i = 0; buf[i] && i < sizeof(buf); i++)
                 resp_buf[rsp_len++] = (uint8_t)buf[i];
         }
-        break;
+        return true;
     }
     case DID_DRIVE_MODE: {
-        resp_buf[rsp_len++] = (uint8_t)state.drive_mode;
-        break;
+        resp_buf[rsp_len++] = (uint8_t)state->drive_mode;
+        return true;
     }
     case DID_UDS_SESSION: {
         resp_buf[rsp_len++] = uds_session;
-        break;
+        return true;
     }
     case DID_SECURITY_STATUS: {
         resp_buf[rsp_len++] = uds_security_unlocked ? 1 : 0;
-        break;
+        return true;
     }
     case DID_ECU_VERSION: {
         const char *ver = ECU_VERSION;
         while (*ver)
             resp_buf[rsp_len++] = (uint8_t)*(ver++);
-        break;
+        return true;
     }
     case DID_BATT_SOC: {
-        uint32_t be = float_to_be32(state.battery_soc);
+        uint32_t be = float_to_be32(state->battery_soc);
         resp_buf[rsp_len++] = (uint8_t)(be >> 24);
         resp_buf[rsp_len++] = (uint8_t)(be >> 16);
         resp_buf[rsp_len++] = (uint8_t)(be >> 8);
         resp_buf[rsp_len++] = (uint8_t)(be);
-        break;
+        return true;
     }
     case DID_BATT_VOLTAGE: {
-        uint32_t be = float_to_be32(state.battery_voltage);
+        uint32_t be = float_to_be32(state->battery_voltage);
         resp_buf[rsp_len++] = (uint8_t)(be >> 24);
         resp_buf[rsp_len++] = (uint8_t)(be >> 16);
         resp_buf[rsp_len++] = (uint8_t)(be >> 8);
         resp_buf[rsp_len++] = (uint8_t)(be);
-        break;
+        return true;
     }
     case DID_BATT_CURRENT: {
-        uint32_t be = float_to_be32(state.battery_current);
+        uint32_t be = float_to_be32(state->battery_current);
         resp_buf[rsp_len++] = (uint8_t)(be >> 24);
         resp_buf[rsp_len++] = (uint8_t)(be >> 16);
         resp_buf[rsp_len++] = (uint8_t)(be >> 8);
         resp_buf[rsp_len++] = (uint8_t)(be);
-        break;
+        return true;
     }
     case DID_BATT_TEMP: {
-        uint32_t be = float_to_be32(state.battery_temp);
+        uint32_t be = float_to_be32(state->battery_temp);
         resp_buf[rsp_len++] = (uint8_t)(be >> 24);
         resp_buf[rsp_len++] = (uint8_t)(be >> 16);
         resp_buf[rsp_len++] = (uint8_t)(be >> 8);
         resp_buf[rsp_len++] = (uint8_t)(be);
-        break;
-    }
-    case DID_CPU_LOAD: {
-        uint32_t be = float_to_be32(g_cpu_load);
-        resp_buf[rsp_len++] = (uint8_t)(be >> 24);
-        resp_buf[rsp_len++] = (uint8_t)(be >> 16);
-        resp_buf[rsp_len++] = (uint8_t)(be >> 8);
-        resp_buf[rsp_len++] = (uint8_t)(be);
-        break;
+        return true;
     }
     default:
+        return false;
+    }
+}
+
+static void handle_0x22(const uint8_t *data, uint16_t len)
+{
+    if (len < 2) { neg_rsp(UDS_SID_READ_DATA_BY_IDENTIFIER, UDS_NRC_IMLOIF); return; }
+
+    ecu_state_zbus_t state = uds_read_ecu_state();
+
+    rsp_len = 0;
+    resp_buf[rsp_len++] = UDS_SID_READ_DATA_BY_IDENTIFIER + UDS_SID_RESPONSE_BASE;
+
+    uint16_t pos = 0;
+    bool any_ok = false;
+
+    while (pos + 1 < len) {
+        uint16_t did = ((uint16_t)data[pos] << 8) | data[pos + 1];
+        pos += 2;
+
+        uint16_t did_start = rsp_len;
+        resp_buf[rsp_len++] = data[pos - 2];
+        resp_buf[rsp_len++] = data[pos - 1];
+
+        if (encode_single_did(did, &state)) {
+            any_ok = true;
+        } else {
+            rsp_len = did_start;
+        }
+    }
+
+    if (!any_ok) {
         rsp_len = 0;
         neg_rsp(UDS_SID_READ_DATA_BY_IDENTIFIER, UDS_NRC_ROOR);
-        break;
     }
 }
 
@@ -833,7 +856,7 @@ static void handle_0x31(const uint8_t *data, uint16_t len)
             fault_inject_stop(sig);
             printk("[UDS] INJECT_FAULT: sig=0x%02X STOPPED\n", sig_id);
         } else {
-            fault_inject_start(sig, type, (uint16_t)duration * 10,
+            fault_inject_start(sig, type, (uint16_t)duration * 50,
                                param1, param2);
             printk("[UDS] INJECT_FAULT: sig=0x%02X type=%u dur=%us p1=%.2f p2=%.2f\n",
                    sig_id, inj_type, duration, (double)param1, (double)param2);
@@ -886,7 +909,7 @@ static void handle_0x31(const uint8_t *data, uint16_t len)
         resp_buf[rsp_len++] = data[1];
         resp_buf[rsp_len++] = data[2];
         resp_buf[rsp_len++] = 0;
-        for (int i = 0x01; i <= 0x05; i++) {
+        for (int i = 0x01; i <= 0x09; i++) {
             resp_buf[rsp_len++] = fault_inject_is_active((uint8_t)i) ? 1 : 0;
         }
         break;
@@ -1108,6 +1131,8 @@ static uint8_t check_session_access(uint8_t sid)
         case UDS_SID_REQUEST_DOWNLOAD:
         case UDS_SID_TRANSFER_DATA:
         case UDS_SID_TRANSFER_EXIT:
+        case UDS_SID_READ_DATA_BY_IDENTIFIER:
+        case UDS_SID_READ_DTC_INFO:
             return 0;
         default:
             return UDS_NRC_SNS;

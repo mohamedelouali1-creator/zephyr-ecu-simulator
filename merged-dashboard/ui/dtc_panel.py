@@ -1,16 +1,20 @@
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt
+from datetime import datetime
+
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QWidget,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QFrame,
     QGridLayout,
+    QDialog,
 )
 
-from models.engine_state import DTCEntry, DTC_STATUS_BITS
+from models.engine_state import DTCEntry, DTC_STATUS_BITS, FreezeFrame
 
 PANEL_BG = "#18191C"
 BORDER = "#2A2C30"
@@ -25,7 +29,7 @@ LED_COLORS = {
 }
 
 BIT_LED_COLORS = [
-    "#9AA0A6",   # bit 0 TF  -> silver
+    "#D95030",   # bit 0 TF  -> rouge
     "#A78BFA",   # bit 1 TFTC -> violet
     "#EAB308",   # bit 2 PND -> orange  (user specified)
     "#EF4444",   # bit 3 CFD -> red     (user specified)
@@ -62,6 +66,8 @@ class _LedDot(QLabel):
 
 class DTCLine(QFrame):
 
+    ff_clicked = pyqtSignal(int)
+
     def __init__(self, entry: DTCEntry, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("dtcLine")
@@ -90,6 +96,17 @@ class DTCLine(QFrame):
             f"color: {TEXT_PRIMARY}; font-weight: 700; font-size: 13px;"
         )
         header.addWidget(self._code_label)
+
+        self._ff_btn = QPushButton("FF")
+        self._ff_btn.setFixedSize(28, 18)
+        self._ff_btn.setStyleSheet(
+            f"background-color: #202226; color: {TEXT_PRIMARY}; "
+            f"border: 1px solid {BORDER}; border-radius: 4px; "
+            f"font-size: 8px; font-weight: 700; padding: 0;"
+        )
+        self._ff_btn.hide()
+        self._ff_btn.clicked.connect(lambda: self.ff_clicked.emit(entry.code))
+        header.addWidget(self._ff_btn)
 
         self._mil_badge = QLabel()
         self._mil_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -148,6 +165,8 @@ class DTCLine(QFrame):
         confirmed = bits[3]
         pending = bits[2]
 
+        self._ff_btn.setVisible(confirmed)
+
         if mil_requested:
             if confirmed:
                 mil_color = "#EF4444"
@@ -188,6 +207,8 @@ class DTCLine(QFrame):
 
 class DTCPanel(QFrame):
 
+    ff_requested = pyqtSignal(int)
+
     def __init__(self, initial_entries: list[DTCEntry], parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("dtcPanel")
@@ -213,6 +234,7 @@ class DTCPanel(QFrame):
         self._lines: list[DTCLine] = []
         for entry in initial_entries:
             line = DTCLine(entry)
+            line.ff_clicked.connect(self.ff_requested.emit)
             self._lines.append(line)
             layout.addWidget(line)
 
@@ -225,3 +247,67 @@ class DTCPanel(QFrame):
     def set_disconnected(self) -> None:
         for line in self._lines:
             line.set_disconnected()
+
+
+class FreezeFrameDialog(QDialog):
+
+    def __init__(self, ff: FreezeFrame, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Freeze Frame — 0x{ff.dtc_code:06X}")
+        self.setMinimumSize(380, 300)
+        self.setStyleSheet(f"background-color: #121212; color: {TEXT_PRIMARY};")
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(8)
+
+        title = QLabel(f"FREEZE FRAME — 0x{ff.dtc_code:06X}")
+        title.setStyleSheet(
+            f"color: {TEXT_SECONDARY}; font-size: 11px; font-weight: 700; letter-spacing: 1px;"
+        )
+        layout.addWidget(title)
+
+        if ff.timestamp_s and ff.ecu_current_uptime and ff.pc_receive_time:
+            capture_dt = datetime.fromtimestamp(
+                ff.pc_receive_time - (ff.ecu_current_uptime - ff.timestamp_s)
+            )
+            time_str = capture_dt.strftime("%H:%M:%S")
+        elif ff.timestamp_s:
+            time_str = f"{ff.timestamp_s}s (pas d'offset disponible)"
+        else:
+            time_str = "N/A"
+
+        rows = [
+            ("Etat DTC", f"0x{ff.status:02X}"),
+            ("Instant capture", time_str),
+            ("Regime moteur", f"{ff.rpm} tr/min"),
+            ("Temperatue liquide", f"{ff.coolant_temp:.1f} C"),
+            ("Vitesse vehicule", f"{ff.vehicle_speed:.1f} km/h"),
+            ("Pression huile", f"{ff.oil_pressure:.2f} bar"),
+            ("Niveau carburant", f"{ff.fuel_level} %"),
+            ("Pedale accelerateur", f"{ff.throttle} %"),
+            ("Pedale frein", f"{ff.brake} %"),
+            ("Etat charge batterie", f"{ff.battery_soc:.1f} %"),
+            ("Tension batterie", f"{ff.battery_voltage:.2f} V"),
+            ("Courant batterie", f"{ff.battery_current:.3f} A"),
+            ("Temperature batterie", f"{ff.battery_temp:.1f} C"),
+        ]
+        for label, value in rows:
+            row = QHBoxLayout()
+            lbl = QLabel(label)
+            lbl.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 11px;")
+            row.addWidget(lbl)
+            val = QLabel(value)
+            val.setStyleSheet(f"color: {TEXT_PRIMARY}; font-size: 11px; font-weight: 600;")
+            val.setAlignment(Qt.AlignmentFlag.AlignRight)
+            row.addWidget(val)
+            layout.addLayout(row)
+
+        layout.addStretch()
+        close_btn = QPushButton("Fermer")
+        close_btn.setStyleSheet(
+            f"background-color: #202226; color: {TEXT_PRIMARY}; "
+            f"border: 1px solid {BORDER}; border-radius: 6px; "
+            f"padding: 4px 10px; font-size: 11px; font-weight: 600;"
+        )
+        close_btn.clicked.connect(self.accept)
+        layout.addWidget(close_btn, alignment=Qt.AlignmentFlag.AlignCenter)

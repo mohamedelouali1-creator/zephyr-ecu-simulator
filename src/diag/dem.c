@@ -2,6 +2,7 @@
 #include "nvm.h"
 #include "ffm.h"
 #include "state_vector.h"
+#include "../led/led_rgb.h"
 #include <zephyr/sys/printk.h>
 #include <string.h>
 
@@ -75,6 +76,10 @@ void dem_start_new_cycle(void)
         bool had_failure_last_cycle = (old_status & DTC_STATUS_TEST_FAILED_THIS_OP_CYCLE) != 0;
         bool was_pending = (old_status & DTC_STATUS_PENDING_DTC) != 0;
 
+        printk("[DEM] NEW_CYCLE DTC 0x%06X old=0x%02X "
+               "failed_last=%u was_pending=%u\n",
+               e->dtc_code, old_status, had_failure_last_cycle, was_pending);
+
         if (was_pending) {
             e->pending_prev_cycle = 1;
             e->aging_counter = 0;
@@ -84,6 +89,8 @@ void dem_start_new_cycle(void)
 
             if (e->status_byte & DTC_STATUS_CONFIRMED_DTC) {
                 e->aging_counter++;
+                printk("[DEM] DTC 0x%06X aging_counter=%u/%u\n",
+                       e->dtc_code, e->aging_counter, DEM_AGING_THRESHOLD);
                 if (e->aging_counter >= DEM_AGING_THRESHOLD) {
                     e->status_byte &= ~(DTC_STATUS_CONFIRMED_DTC |
                                         DTC_STATUS_WARNING_INDICATOR_REQUESTED);
@@ -103,6 +110,7 @@ void dem_start_new_cycle(void)
 
         if (had_failure_last_cycle)
             e->status_byte |= DTC_STATUS_PENDING_DTC;
+
     }
 
     ffm_increment_cycle();
@@ -185,6 +193,8 @@ bool dem_report_event(uint32_t code, uint8_t ftb, bool test_failed)
         entry->status_byte &= ~DTC_STATUS_TEST_FAILED;
 
         if (entry->counter > 0) entry->counter--;
+        if (entry->counter < DEM_DEBOUNCE_THRESHOLD)
+            entry->status_byte &= ~DTC_STATUS_PENDING_DTC;
     }
 
     if (entry->status_byte != old_status)
@@ -204,6 +214,8 @@ void dem_clear_all(void)
 
     nvm_erase_all();
     ffm_clear();
+
+    led_rgb_signal_clear_dtc();
 
     printk("[DEM] All DTCs cleared (ClearDiagnosticInformation)\n");
 }

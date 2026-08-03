@@ -200,14 +200,19 @@ float engine_plant_compute_alternator_power(float rpm)
  *  Modèle de batterie (coulomb counting + tension à vide)
  *  Calcule le nouveau SoC, le courant net et la tension.
  *
+ *  Sign convention:
+ *    new_current > 0 → charge (courant qui entre dans la batterie)
+ *    new_current < 0 → décharge (courant qui sort de la batterie)
+ *
  *  Entrées :
- *    alt_power   — puissance alternateur (W)
+ *    alt_power   — puissance alternateur (W, 0 si engine OFF)
+ *    load_current — courant tiré par les charges (A, toujours ≥ 0)
  *    current_soc — état de charge actuel (0-100 %)
  *    current_temp — température batterie actuelle (°C)
  *    dt          — pas de temps (s)
  *  Sorties (pointeurs) :
  *    new_soc     — nouveau SoC (%)
- *    new_current — courant net (A, positif = charge, négatif = décharge)
+ *    new_current — courant net (A, +charge, -décharge)
  *    new_voltage — tension batterie (V)
  * ================================================================== */
 
@@ -216,24 +221,52 @@ void engine_plant_compute_battery(float alt_power, float load_current,
                                   float dt, float *new_soc,
                                   float *new_current, float *new_voltage)
 {
-
+    /* Courant alternateur: plafonné à ALTERNATOR_MAX_CURRENT */
     float alt_current = alt_power / BATTERY_OCV_FULL;
-    float net_current = load_current - alt_current;
-    if (net_current < -BATTERY_MAX_LOAD_A)
-        net_current = -BATTERY_MAX_LOAD_A;
+    if (alt_current > ALTERNATOR_MAX_CURRENT)
+        alt_current = ALTERNATOR_MAX_CURRENT;
+    if (alt_current < 0.0f)
+        alt_current = 0.0f;
 
+    /* Courant max accepté par la batterie selon SOC (profile lead-acid):
+     *   Courbe lisse continue — pas de steps:
+     *     SOC  0%  → 60A (bulk)
+     *     SOC 70%  → 15A
+     *     SOC 80%  → 10A
+     *     SOC 90%  → 4A
+     *     SOC 100% → 0.5A (float)
+     */
+    float max_charge;
+    if (current_soc < 70.0f) {
+        max_charge = 60.0f - (current_soc / 70.0f) * 45.0f;
+    } else {
+        max_charge = 15.0f - ((current_soc - 70.0f) / 30.0f) * 14.5f;
+    }
+    if (max_charge < 0.5f) max_charge = 0.5f;
+
+    /* Courant net dans la batterie (positif = charge) */
+    float net_current;
+    if (alt_current > load_current) {
+        float raw_charge = alt_current - load_current;
+        net_current = (raw_charge > max_charge) ? max_charge : raw_charge;
+    } else {
+        net_current = alt_current - load_current;
+    }
+
+    /* Mise à jour SoC (coulomb counting) */
     float capacity_as = BATTERY_CAPACITY_AH * 3600.0f;
-    float soc_change = -net_current * dt / capacity_as;
+    float soc_change = net_current * dt / capacity_as;
     float soc = current_soc + soc_change * 100.0f;
     if (soc < 0.0f) soc = 0.0f;
     if (soc > 100.0f) soc = 100.0f;
 
+    /* Tension: OCV + I·R (positif = charge → tension monte) */
     float soc_norm = soc / 100.0f;
     float ocv = BATTERY_OCV_EMPTY + soc_norm * (BATTERY_OCV_FULL - BATTERY_OCV_EMPTY);
-    float voltage = ocv - net_current * BATTERY_R_INTERNAL;
+    float voltage = ocv + net_current * BATTERY_R_INTERNAL;
 
     *new_soc = soc;
-    *new_current = -net_current;
+    *new_current = net_current;
     *new_voltage = voltage;
 }
 

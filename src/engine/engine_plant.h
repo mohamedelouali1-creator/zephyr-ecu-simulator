@@ -52,12 +52,14 @@
 #define BATTERY_OCV_FULL           12.8f
 #define BATTERY_OCV_EMPTY          11.5f
 #define BATTERY_R_INTERNAL         0.020f
-#define BATTERY_BASE_LOAD_A        2.0f
-#define BATTERY_MAX_LOAD_A         50.0f
+#define BATTERY_BASE_LOAD_A        15.0f
+#define BATTERY_DRIVING_LOAD_A     20.0f
+#define BATTERY_PARASITIC_LOAD_A   0.5f
 #define BATTERY_THERMAL_MASS       500.0f
-#define BATTERY_COOLING_COEFF      0.001f
+#define BATTERY_COOLING_COEFF      0.5f
 #define ALTERNATOR_MAX_POWER       1400.0f
 #define ALTERNATOR_IDLE_POWER      200.0f
+#define ALTERNATOR_MAX_CURRENT     80.0f
 
 /* ------------------------------------------------------------------
  *  API du modèle physique (plant)

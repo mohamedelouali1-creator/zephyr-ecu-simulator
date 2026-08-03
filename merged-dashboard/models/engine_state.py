@@ -1,6 +1,27 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Optional
+
+
+@dataclass
+class FreezeFrame:
+    dtc_code: int = 0
+    status: int = 0
+    rpm: int = 0
+    coolant_temp: float = 0.0
+    vehicle_speed: float = 0.0
+    oil_pressure: float = 0.0
+    fuel_level: int = 0
+    throttle: int = 0
+    brake: int = 0
+    battery_soc: float = 0.0
+    battery_voltage: float = 0.0
+    battery_current: float = 0.0
+    battery_temp: float = 0.0
+    timestamp_s: int = 0       # ECU uptime at capture moment
+    ecu_current_uptime: int = 0  # ECU uptime at response moment
+    pc_receive_time: float = 0.0  # time.time() when response was received
 
 DTC_STATUS_BITS = [
     "TF",
@@ -19,6 +40,10 @@ DTC_CATALOG = {
     0x000520: "P0520 - Engine Oil Pressure Sensor/Switch Circuit",
     0x021900: "P0219 - Engine Overspeed Condition",
     0x021700: "P0217 - Engine Coolant Over Temperature Condition",
+    0x000621: "P0621 - Battery Current Sensor Fault",
+    0x000622: "P0622 - Battery Voltage Sensor Fault",
+    0x000623: "P0623 - Battery State of Charge Sensor Fault",
+    0x000624: "P0624 - Battery Temperature Sensor Fault",
 }
 
 DTC_DESCRIPTIONS = {
@@ -28,6 +53,10 @@ DTC_DESCRIPTIONS = {
     0x000520: "Engine oil pressure is below the safe operating threshold or sensor circuit fault.",
     0x021900: "Engine RPM has exceeded the maximum safe operating limit (over-rev detected).",
     0x021700: "Engine coolant temperature has exceeded the maximum safe threshold.",
+    0x000621: "Battery current sensor reads zero while engine is running — open circuit or sensor fault.",
+    0x000622: "Battery voltage sensor reads zero — impossible under normal conditions.",
+    0x000623: "Battery state-of-charge is critically low (< 5%).",
+    0x000624: "Battery temperature sensor reads near zero — sensor fault in warm environment.",
 }
 
 SESSION_NAMES = {
@@ -119,6 +148,7 @@ class EngineState:
 class DTCEntry:
     code: int
     status: int
+    freeze_frame: Optional[FreezeFrame] = None
 
     @property
     def name(self) -> str:
@@ -180,6 +210,38 @@ def parse_dtc_line(raw_data: str) -> list[DTCEntry]:
         else:
             ordered.append(DTCEntry(code=code, status=0x00))
     return ordered
+
+
+def parse_freeze_frame(raw_data: str) -> Optional[FreezeFrame]:
+    tokens = raw_data.split()
+    fields = {}
+    for token in tokens:
+        if "=" not in token:
+            continue
+        k, _, v = token.partition("=")
+        fields[k] = v
+    if not fields:
+        return None
+    try:
+        return FreezeFrame(
+            dtc_code=int(fields.get("DTC", "0"), 16),
+            status=int(fields.get("STATUS", "0"), 16),
+            rpm=int(fields.get("RPM", "0")),
+            coolant_temp=float(fields.get("TEMP", "0")),
+            vehicle_speed=float(fields.get("SPEED", "0")),
+            oil_pressure=float(fields.get("OIL", "0")),
+            fuel_level=int(fields.get("FUEL", "0")),
+            throttle=int(fields.get("THROTTLE", "0")),
+            brake=int(fields.get("BRAKE", "0")),
+            battery_soc=float(fields.get("SOC", "0")),
+            battery_voltage=float(fields.get("VOLT", "0")),
+            battery_current=float(fields.get("CURR", "0")),
+            battery_temp=float(fields.get("BTEMP", "0")),
+            timestamp_s=int(fields.get("TS", "0")),
+            ecu_current_uptime=int(fields.get("ECU_UPTIME", "0")),
+        )
+    except (ValueError, TypeError):
+        return None
 
 
 @dataclass
