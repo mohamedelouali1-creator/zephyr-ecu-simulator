@@ -5,8 +5,6 @@
  * ================================================================ */
 
 K_MSGQ_DEFINE(driver_cmd_q,  sizeof(driver_cmd_t),  3, 4);
-K_MSGQ_DEFINE(actuator_cmd_q, sizeof(actuator_cmd_t), 1, 4);
-K_MSGQ_DEFINE(sensor_data_q, sizeof(sensor_data_t), 1, 4);
 
 ZBUS_CHAN_DEFINE(ecu_state_chan,
     ecu_state_zbus_t,

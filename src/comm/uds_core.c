@@ -2,6 +2,7 @@
 #include "../diag/dem.h"
 #include "../diag/nvm.h"
 #include "../engine/fault_injection.h"
+#include "../engine/engine_ecu.h"
 #include "../state/state_vector.h"
 #include <string.h>
 #include <zephyr/sys/printk.h>
@@ -853,11 +854,10 @@ static void handle_0x31(const uint8_t *data, uint16_t len)
         fault_type_t   type = (fault_type_t)inj_type;
 
         if (duration == 0) {
-            fault_inject_stop(sig);
+            plant_fault_inject(sig, type, 0, 0.0f, 0.0f);
             printk("[UDS] INJECT_FAULT: sig=0x%02X STOPPED\n", sig_id);
         } else {
-            fault_inject_start(sig, type, (uint16_t)duration * 50,
-                               param1, param2);
+            plant_fault_inject(sig, type, duration, param1, param2);
             printk("[UDS] INJECT_FAULT: sig=0x%02X type=%u dur=%us p1=%.2f p2=%.2f\n",
                    sig_id, inj_type, duration, (double)param1, (double)param2);
         }
@@ -910,7 +910,7 @@ static void handle_0x31(const uint8_t *data, uint16_t len)
         resp_buf[rsp_len++] = data[2];
         resp_buf[rsp_len++] = 0;
         for (int i = 0x01; i <= 0x09; i++) {
-            resp_buf[rsp_len++] = fault_inject_is_active((uint8_t)i) ? 1 : 0;
+            resp_buf[rsp_len++] = plant_fault_is_active((uint8_t)i) ? 1 : 0;
         }
         break;
     }

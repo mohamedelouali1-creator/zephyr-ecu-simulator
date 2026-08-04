@@ -27,27 +27,6 @@ typedef struct {
     drive_mode_t drive_mode;
 } driver_cmd_t;
 
-/* actuator_cmd: ECU → ENGINE (k_msgq) */
-typedef struct {
-    float   throttle_actual;
-    float   brake_actual;
-    uint8_t drive_mode_actual;
-    uint8_t gear;
-} actuator_cmd_t;
-
-/* sensor_data: ENGINE → ECU (k_msgq) */
-typedef struct {
-    uint16_t engine_rpm;
-    float    coolant_temp;
-    float    vehicle_speed;
-    float    oil_pressure;
-    uint8_t  fuel_level;
-    float    battery_soc;
-    float    battery_voltage;
-    float    battery_current;
-    float    battery_temp;
-} sensor_data_t;
-
 /* ecu_state_zbus: ECU → UDS/DEM/FFM (Zbus) */
 typedef struct {
     uint16_t      engine_rpm;
@@ -88,8 +67,6 @@ typedef struct {
 } diag_cmd_t;
 
 extern struct k_msgq driver_cmd_q;
-extern struct k_msgq actuator_cmd_q;
-extern struct k_msgq sensor_data_q;
 
 ZBUS_CHAN_DECLARE(ecu_state_chan);
 ZBUS_CHAN_DECLARE(diag_cmd_chan);

@@ -1,6 +1,21 @@
+/*
+ * ESP32-S3 DevKitC PROCPU (Core 0) — ECU
+ *
+ * AMP overlay: procpu is the ECU, appcpu is the PLANT.
+ * Overlay consolidates the legacy app.overlay (buttons, RGB LED) with
+ * the OpenAMP chosen nodes for the shared-memory / IPM link.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 #include <zephyr/dt-bindings/led/led.h>
 
 / {
+	chosen {
+		zephyr,ipc_shm = &shm0;
+		zephyr,ipc = &ipm0;
+	};
+
 	aliases {
 		sw0 = &button_rpm;
 		sw1 = &button_temp;
@@ -20,6 +35,10 @@
 			label = "Bouton Temp";
 		};
 	};
+};
+
+&ipm0 {
+	status = "okay";
 };
 
 &spi3 {
