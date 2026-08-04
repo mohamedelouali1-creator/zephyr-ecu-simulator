@@ -11,11 +11,12 @@
 #include <zephyr/drivers/ipm.h>
 #include <zephyr/device.h>
 #include <zephyr/sys/sys_io.h>
+#include <errno.h>
 #include <string.h>
 
 #include <openamp/open_amp.h>
 
-#include "common.h"
+#include "amp_common.h"
 #include "plant_engine.h"
 
 #define APP_TASK_STACK_SIZE (2048)
@@ -59,8 +60,12 @@ static uint32_t ipc_virtio_get_features(struct virtio_device *dev)
 static void ipc_virtio_notify(struct virtqueue *vq)
 {
 	uint32_t dummy_data = 0x00110011; /* Some data must be provided */
+	int ret;
 
-	ipm_send(ipm_handle, 0, 0, &dummy_data, sizeof(dummy_data));
+	ret = ipm_send(ipm_handle, 0, 0, &dummy_data, sizeof(dummy_data));
+	if (ret != 0) {
+		printk("[PLANT] DIAG: ipm_send failed: %d\n", ret);
+	}
 }
 
 struct virtio_dispatch dispatch = {
@@ -131,6 +136,26 @@ static void plant_thread(void *arg1, void *arg2, void *arg3)
 	}
 }
 
+#define HOST_READY_TIMEOUT_MS	5000
+#define HOST_READY_POLL_MS	100
+
+static int wait_host_ready(void)
+{
+	int elapsed = 0;
+
+	printk("[PLANT] waiting for host DRIVER_OK...\n");
+	while (elapsed < HOST_READY_TIMEOUT_MS) {
+		if (sys_read8(VDEV_STATUS_ADDR) & VIRTIO_CONFIG_STATUS_DRIVER_OK) {
+			printk("[PLANT] host DRIVER_OK seen after %d ms\n", elapsed);
+			return 0;
+		}
+		k_msleep(HOST_READY_POLL_MS);
+		elapsed += HOST_READY_POLL_MS;
+	}
+
+	return -ETIMEDOUT;
+}
+
 void app_task(void *arg1, void *arg2, void *arg3)
 {
 	ARG_UNUSED(arg1);
@@ -197,11 +222,13 @@ void app_task(void *arg1, void *arg2, void *arg3)
 
 	/* setup rvdev */
 	printk("[PLANT] about to call rpmsg_init_vdev...\n");
-	{
-		volatile uint8_t *vp = (volatile uint8_t *)VDEV_STATUS_ADDR;
-		uint8_t v = *vp;
-		printk("[PLANT] direct memory load *0x%08x = 0x%02x\n", VDEV_STATUS_ADDR, v);
+	status = wait_host_ready();
+	if (status != 0) {
+		printk("[PLANT] host DRIVER_OK not seen after %d ms, aborting\n",
+		       HOST_READY_TIMEOUT_MS);
+		return;
 	}
+
 	status = rpmsg_init_vdev(&rvdev, &vdev, NULL, io, NULL);
 	if (status != 0) {
 		printk("[PLANT] rpmsg_init_vdev failed: %d\n", status);

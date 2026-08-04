@@ -39,6 +39,15 @@
 #define PLANT_EPT_NAME		"ecu.plant"
 
 /* ------------------------------------------------------------------
+ *  Plant physical constants (shared with ECU for stop state etc.)
+ *  Peugeot 508 2.0 BlueHDi 180
+ * ------------------------------------------------------------------ */
+#define PLANT_RPM_IDLE            750
+#define PLANT_RPM_REDLINE         5000
+#define PLANT_TEMP_AMBIENT        25.0f
+#define PLANT_MAX_GEARS           6
+
+/* ------------------------------------------------------------------
  *  Drive modes (kept in sync with drive_mode_t in state_vector.h)
  * ------------------------------------------------------------------ */
 #define PLANT_MODE_CITY		0

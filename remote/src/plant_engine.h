@@ -1,7 +1,7 @@
 #ifndef PLANT_ENGINE_H
 #define PLANT_ENGINE_H
 
-#include "common.h"
+#include "amp_common.h"
 
 /*
  * Runs one physics tick of the engine plant on the appcpu.

@@ -14,11 +14,10 @@
 #include <zephyr/net/wifi_mgmt.h>
 #endif
 
+#include "amp_common.h"
 #include "engine_ecu.h"
-#include "engine_plant.h"
 #include "fault_injection.h"
 #include "state_vector.h"
-#include "common.h"
 #include "../diag/dem.h"
 #include "../led/led_rgb.h"
 
@@ -40,6 +39,8 @@
 
 /* Boîte de vitesses automatique */
 #define DOWNSHIFT_RPM       1300.0f
+#define PLANT_MAX_GEARS     6
+#define ECU_LINK_MAX_RETRIES 3
 
 static float get_upshift_rpm(float throttle)
 {
@@ -292,10 +293,12 @@ static K_SEM_DEFINE(data_rx_sem, 0, 1);
 static K_SEM_DEFINE(ept_sem, 0, 1);
 
 static volatile struct plant_telemetry telemetry;
+static volatile uint32_t ipm_cb_count;
 
 static void platform_ipm_callback(const struct device *dev, void *context,
                                   uint32_t id, volatile void *data)
 {
+    ipm_cb_count++;
     k_sem_give(&data_sem);
 }
 
@@ -417,7 +420,10 @@ static int rpmsg_link_init(void)
      */
     printk("[ECU] RPMsg: waiting for NS announcement from PLANT...\n");
     if (k_sem_take(&data_sem, K_SECONDS(10)) != 0) {
-        printk("[ECU] RPMsg: TIMEOUT waiting for NS announce (IPM notify never arrived)\n");
+        printk("[ECU] RPMsg: TIMEOUT waiting for NS announce. "
+               "ipm_cb_count=%u status=0x%02x\n",
+               (unsigned int)ipm_cb_count,
+               (unsigned int)sys_read8(VDEV_STATUS_ADDR));
         return -ETIMEDOUT;
     }
     virtqueue_notification(vqueue[0]);
@@ -602,8 +608,20 @@ static void ecu_thread_entry(void *arg1, void *arg2, void *arg3)
 {
     ARG_UNUSED(arg1); ARG_UNUSED(arg2); ARG_UNUSED(arg3);
 
-    if (rpmsg_link_init() != 0) {
-        printk("[ECU] RPMsg link failed, aborting ECU thread\n");
+    bool link_ok = false;
+    for (int attempt = 1; attempt <= ECU_LINK_MAX_RETRIES; attempt++) {
+        printk("[ECU] RPMsg: link attempt %d/%d\n",
+               attempt, ECU_LINK_MAX_RETRIES);
+        ipc_virtio_set_status(NULL, 0);
+        if (rpmsg_link_init() == 0) {
+            link_ok = true;
+            break;
+        }
+        k_sleep(K_MSEC(500));
+    }
+    if (!link_ok) {
+        printk("[ECU] RPMsg link failed after %d attempts, aborting ECU thread\n",
+               ECU_LINK_MAX_RETRIES);
         return;
     }
 

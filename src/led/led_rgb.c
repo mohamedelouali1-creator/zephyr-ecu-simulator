@@ -25,7 +25,7 @@ struct rgb_color { uint8_t r, g, b; };
 #define COLOR_RED     (struct rgb_color){ 255, 0,   0   }
 #define COLOR_GREEN   (struct rgb_color){ 0,   255, 0   }
 #define COLOR_BLUE    (struct rgb_color){ 0,   0,   255 }
-#define COLOR_PURPLE  (struct rgb_color){ 128, 0,   255 }
+#define COLOR_ORANGE  (struct rgb_color){ 255, 119, 0   }
 #define COLOR_YELLOW  (struct rgb_color){ 255, 255, 0   }
 #define COLOR_WHITE   (struct rgb_color){ 255, 255, 255 }
 #define COLOR_MAGENTA (struct rgb_color){ 255, 0,   255 }
@@ -109,7 +109,7 @@ static void led_thread_fn(void *arg1, void *arg2, void *arg3)
         } else if (led_state.tcp_connected && session == UDS_SESSION_PROGRAMMING) {
             c = COLOR_YELLOW;
         } else if (led_state.wifi_ok) {
-            c = COLOR_PURPLE;
+            c = COLOR_ORANGE;
         } else {
             c = COLOR_WHITE;
         }

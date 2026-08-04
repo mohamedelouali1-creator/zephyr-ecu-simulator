@@ -6,7 +6,6 @@ project(ecu_simulator)
 target_sources(app PRIVATE 
     src/main.c
     src/state/state_vector.c
-    src/engine/engine_plant.c
     src/engine/engine_ecu.c
     src/engine/fault_injection.c
     src/diag/dem.c
@@ -19,6 +18,7 @@ target_sources(app PRIVATE
 )
 
 target_include_directories(app PRIVATE 
+    ${CMAKE_CURRENT_SOURCE_DIR}
     src/state
     src/engine
     src/diag

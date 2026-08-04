@@ -9,11 +9,10 @@ config ENABLE_RGB_LED
 	select SPI
 	help
 	  Enable the WS2812 RGB LED to visualize the system state:
-	  - violet : WiFi connected
+	  - orange : WiFi connected
 	  - blue   : Vehicle Announcement sent (UDP)
 	  - cyan   : UDS/TCP diagnostic session active
 	  - green  : host connected + simulation running
-	  - orange : a DTC is pending
 	  - red    : a DTC TestFailed is active
 	  - yellow : WiFi reconnecting
 	  - white  : booting

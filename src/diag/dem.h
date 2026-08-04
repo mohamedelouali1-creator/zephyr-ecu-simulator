@@ -6,7 +6,6 @@
 #include <stdbool.h>
 
 #define MAX_DTC_COUNT 9
-#define DEM_DEBOUNCE_THRESHOLD 5
 #define DEM_AGING_THRESHOLD    10
 
 /* Seuils DTC existants */
@@ -54,8 +53,7 @@ typedef struct {
     uint32_t dtc_code;           // 24-bit (e.g. 0x021900)
     uint8_t  ftb;                // Failure Type Byte (e.g. 0x11 = short to GND)
     uint8_t  status_byte;        // ISO 14229 status byte (persisted)
-    uint8_t  counter;            // Per-cycle debounce counter (volatile)
-    uint8_t  pending_prev_cycle; // Was PENDING active at end of previous cycle? (persisted)
+    uint8_t  pending_prev_cycle; // Was a failure present in the previous cycle? (persisted)
     uint16_t occurrence_counter; // Total occurrences since last clear (persisted)
     uint8_t  aging_counter;      // Consecutive clean cycles for healing (persisted)
 } dtc_entry_t;

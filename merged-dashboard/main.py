@@ -16,7 +16,8 @@ import struct
 import sys
 import time
 
-from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal, pyqtSlot, QMetaObject, Qt
+from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal, pyqtSlot, QMetaObject, Qt, QUrl
+from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QApplication,
@@ -812,6 +813,7 @@ class MainWindow(QMainWindow):
                            check=True, capture_output=True, text=True, timeout=60)
             self.advanced_diag_tab.set_report_progress(True, 100)
             self.statusBar().showMessage(f"Rapport genere : {out_html}", 8000)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(out_html)))
         except subprocess.CalledProcessError as e:
             self.statusBar().showMessage(f"Erreur rapport : {e.stderr.strip()}", 8000)
         except FileNotFoundError:

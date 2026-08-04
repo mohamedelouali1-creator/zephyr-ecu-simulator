@@ -107,7 +107,6 @@ uint8_t nvm_load_table(dtc_entry_t *table, uint8_t max)
         table[i].dtc_code           = persistent[i].dtc_code;
         table[i].ftb                = persistent[i].ftb;
         table[i].status_byte        = persistent[i].status_byte;
-        table[i].counter            = 0;
         table[i].pending_prev_cycle = persistent[i].pending_prev_cycle;
         table[i].occurrence_counter = persistent[i].occurrence_counter;
         table[i].aging_counter      = persistent[i].aging_counter;

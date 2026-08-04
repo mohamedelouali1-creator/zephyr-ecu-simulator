@@ -80,11 +80,14 @@ void dem_start_new_cycle(void)
                "failed_last=%u was_pending=%u\n",
                e->dtc_code, old_status, had_failure_last_cycle, was_pending);
 
-        if (was_pending) {
+        if (had_failure_last_cycle) {
+            /* Cycle précédent avec défaillance : le PENDING reste posé et on
+             * prépare la confirmation 2-trip pour le cycle suivant. */
             e->pending_prev_cycle = 1;
             e->aging_counter = 0;
-            printk("[DEM] 2-trip: DTC 0x%06X was pending last cycle\n", e->dtc_code);
         } else {
+            /* Cycle propre : le PENDING (s'il était latched) se réinitialise,
+             * et un DTC confirmé commence à vieillir. */
             e->pending_prev_cycle = 0;
 
             if (e->status_byte & DTC_STATUS_CONFIRMED_DTC) {
@@ -106,7 +109,6 @@ void dem_start_new_cycle(void)
                             DTC_STATUS_PENDING_DTC |
                             DTC_STATUS_TEST_NOT_COMPLETED_THIS_OP_CYCLE);
         e->status_byte |= DTC_STATUS_TEST_NOT_COMPLETED_THIS_OP_CYCLE;
-        e->counter = 0;
 
         if (had_failure_last_cycle)
             e->status_byte |= DTC_STATUS_PENDING_DTC;
@@ -147,54 +149,48 @@ bool dem_report_event(uint32_t code, uint8_t ftb, bool test_failed)
                             DTC_STATUS_TEST_NOT_COMPLETED_THIS_OP_CYCLE);
 
     if (test_failed) {
+        /* Défaillance : PENDING posé immédiatement (pas de debounce). */
         entry->status_byte |= DTC_STATUS_TEST_FAILED;
         entry->status_byte |= DTC_STATUS_TEST_FAILED_THIS_OP_CYCLE;
         entry->status_byte |= DTC_STATUS_TEST_FAILED_SINCE_LAST_CLEAR;
+        entry->status_byte |= DTC_STATUS_PENDING_DTC;
 
-        if (entry->counter < 100) entry->counter++;
+        if (!(old_status & DTC_STATUS_PENDING_DTC)) {
+            printk("[DEM] DTC 0x%06X PENDING (first failure)\n", code);
+        }
 
-        if (entry->counter >= DEM_DEBOUNCE_THRESHOLD) {
-            if (entry->pending_prev_cycle) {
-                entry->status_byte |= DTC_STATUS_CONFIRMED_DTC;
-                entry->status_byte |= DTC_STATUS_WARNING_INDICATOR_REQUESTED;
-                entry->occurrence_counter++;
+        /* 2-trip : défaillance présente sur deux cycles consécutifs -> CONFIRMED */
+        if (entry->pending_prev_cycle) {
+            entry->status_byte |= DTC_STATUS_CONFIRMED_DTC;
+            entry->status_byte |= DTC_STATUS_WARNING_INDICATOR_REQUESTED;
+            entry->occurrence_counter++;
 
-                printk("[DEM] DTC 0x%06X CONFIRMED (2-trip), occurrence #%u\n",
-                       code, entry->occurrence_counter);
+            printk("[DEM] DTC 0x%06X CONFIRMED (2-trip), occurrence #%u\n",
+                   code, entry->occurrence_counter);
 
-                ecu_state_zbus_t zbus = dem_read_ecu_state();
-                ffm_capture(code, ftb,
-                            zbus.engine_rpm,
-                            zbus.coolant_temp,
-                            zbus.vehicle_speed,
-                            zbus.oil_pressure,
-                            zbus.fuel_level,
-                            zbus.throttle_pedal,
-                            zbus.brake_pedal,
-                            zbus.battery_soc,
-                            zbus.battery_voltage,
-                            zbus.battery_current,
-                            zbus.battery_temp);
+            ecu_state_zbus_t zbus = dem_read_ecu_state();
+            ffm_capture(code, ftb,
+                        zbus.engine_rpm,
+                        zbus.coolant_temp,
+                        zbus.vehicle_speed,
+                        zbus.oil_pressure,
+                        zbus.fuel_level,
+                        zbus.throttle_pedal,
+                        zbus.brake_pedal,
+                        zbus.battery_soc,
+                        zbus.battery_voltage,
+                        zbus.battery_current,
+                        zbus.battery_temp);
 
-                entry->pending_prev_cycle = 0;
-            }
-
-            if (!(entry->status_byte & DTC_STATUS_PENDING_DTC)) {
-                printk("[DEM] DTC 0x%06X PENDING (debounce=%u/%u)\n",
-                       code, entry->counter, DEM_DEBOUNCE_THRESHOLD);
-            }
-            entry->status_byte |= DTC_STATUS_PENDING_DTC;
+            entry->pending_prev_cycle = 0;
         }
     } else {
-
+        /* Test réussi : PENDING reste posé (verrouillé). Il ne se réinitialise
+         * qu'à la frontière d'un cycle entièrement propre. */
         if (entry->status_byte & DTC_STATUS_TEST_FAILED) {
-            printk("[DEM] DTC 0x%06X test PASSED (clearing fault)\n", code);
+            printk("[DEM] DTC 0x%06X test PASSED (fault cleared, PENDING latched)\n", code);
         }
         entry->status_byte &= ~DTC_STATUS_TEST_FAILED;
-
-        if (entry->counter > 0) entry->counter--;
-        if (entry->counter < DEM_DEBOUNCE_THRESHOLD)
-            entry->status_byte &= ~DTC_STATUS_PENDING_DTC;
     }
 
     if (entry->status_byte != old_status)
